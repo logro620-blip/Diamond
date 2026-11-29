@@ -175,6 +175,35 @@ function createBlankSheetForDate(dateStr: string, state: LedgerState): LedgerShe
   };
 }
 
+function mergeAutoRowNotes(
+  existingText: string,
+  rows: LedgerRow[],
+  field: 'service' | 'belanja' | 'catatan',
+  members: MemberProfile[]
+): string {
+  const memberMap = new Map<number, string>();
+  for (const m of members) {
+    const trimmedName = m.name.trim();
+    if (trimmedName) memberMap.set(m.rowNo, trimmedName);
+  }
+
+  const autoLinePattern = /^No\.\s+\d+(?:\s+\([^)]*\))?:/;
+  const manualLines = existingText
+    .split('\n')
+    .filter((line) => line.trim().length > 0 && !autoLinePattern.test(line.trim()));
+
+  const rowLines: string[] = [];
+  for (const row of rows) {
+    const rawVal = (row[field] ?? '').trim();
+    if (!rawVal) continue;
+    const memberName = memberMap.get(row.rowNo);
+    const prefix = memberName ? `No. ${row.rowNo} (${memberName})` : `No. ${row.rowNo}`;
+    rowLines.push(`${prefix}: ${rawVal}`);
+  }
+
+  return [...rowLines, ...manualLines].join('\n').slice(0, 2000);
+}
+
 function applyDailyRollover(currentState: LedgerState): LedgerState {
   const today = getLocalTodayDate();
   const currentMonthKey = today.slice(0, 7);
@@ -1022,10 +1051,35 @@ export default function App() {
     updater: (prevRow: LedgerRow) => LedgerRow
   ) => {
     if (!isAdmin) return;
-    updateActiveSheet((sheet) => ({
-      ...sheet,
-      rows: sheet.rows.map((r) => (r.rowNo === rowNo ? updater(r) : r)),
+    const targetSheetId = activeSheet.id;
+    setState((prev) => ({
+      ...prev,
+      sheets: prev.sheets.map((s) => {
+        if (s.id !== targetSheetId) return s;
+        const nextRows = s.rows.map((r) => (r.rowNo === rowNo ? updater(r) : r));
+        const prevRow = s.rows.find((r) => r.rowNo === rowNo);
+        const nextRow = nextRows.find((r) => r.rowNo === rowNo);
+        const serviceChanged = (prevRow?.service ?? '') !== (nextRow?.service ?? '');
+        const belanjaChanged = (prevRow?.belanja ?? '') !== (nextRow?.belanja ?? '');
+        const catatanChanged = (prevRow?.catatan ?? '') !== (nextRow?.catatan ?? '');
+
+        return {
+          ...s,
+          rows: nextRows,
+          serviceNote: serviceChanged
+            ? mergeAutoRowNotes(s.serviceNote ?? '', nextRows, 'service', prev.members)
+            : s.serviceNote,
+          belanjaNote: belanjaChanged
+            ? mergeAutoRowNotes(s.belanjaNote ?? '', nextRows, 'belanja', prev.members)
+            : s.belanjaNote,
+          pageNote: catatanChanged
+            ? mergeAutoRowNotes(s.pageNote ?? '', nextRows, 'catatan', prev.members)
+            : s.pageNote,
+          updatedAt: new Date().toISOString(),
+        };
+      }),
     }));
+    scheduleCloudSync({ sheetId: targetSheetId });
   };
 
   const handleAddRow = () => {
@@ -2328,8 +2382,13 @@ export default function App() {
                   </div>
 
                   <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-3">
-                    <div className="text-sm font-semibold text-slate-900 text-center">
-                      Catatan Halaman (Hal. {activeSheet.pageNumber})
+                    <div className="text-center space-y-0.5">
+                      <div className="text-sm font-semibold text-slate-900">
+                        Catatan Halaman (Hal. {activeSheet.pageNumber})
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Otomatis terisi saat mencatat Service, Belanja &amp; Keterangan di tabel
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
