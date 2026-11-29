@@ -1,0 +1,314 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'logro620@gmail.com';
+    }
+
+    function accessDocPath(uid) {
+      return /databases/$(database)/documents/ledgerAccess/$(uid);
+    }
+
+    function hasActiveAccessRecord() {
+      return isSignedIn() &&
+        exists(accessDocPath(request.auth.uid)) &&
+        (!('active' in get(accessDocPath(request.auth.uid)).data) ||
+          get(accessDocPath(request.auth.uid)).data.active == true);
+    }
+
+    function isAccessDocAdmin(access) {
+      return ('role' in access && access.role == 'admin') ||
+        ('isAdmin' in access && access.isAdmin == true) ||
+        ('admin' in access && access.admin == true);
+    }
+
+    function isAccessDocViewer(access) {
+      return 'role' in access && access.role == 'viewer';
+    }
+
+    function isLedgerAdmin() {
+      return isVerified() &&
+        hasActiveAccessRecord() &&
+        isAccessDocAdmin(get(accessDocPath(request.auth.uid)).data);
+    }
+
+    function isAuthorizedReader() {
+      return isBootstrappedAdmin() || (
+        hasActiveAccessRecord() && (
+          isAccessDocAdmin(get(accessDocPath(request.auth.uid)).data) ||
+          isAccessDocViewer(get(accessDocPath(request.auth.uid)).data)
+        )
+      );
+    }
+
+    function isAuthorizedWriter() {
+      return isBootstrappedAdmin() || isLedgerAdmin();
+    }
+
+    // --- Validation Blueprints ---
+    function isValidLedgerAccess(data) {
+      return data.keys().hasAll(['uid', 'role', 'active', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['uid', 'role', 'active', 'displayName', 'updatedAt', 'updatedBy']) &&
+        isValidId(data.uid) &&
+        data.role in ['admin', 'viewer'] &&
+        data.active is bool &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80)) &&
+        data.updatedAt == request.time &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidQrisConfig(qris) {
+      return qris is map &&
+        qris.keys().hasAll(['merchantName', 'nmid']) &&
+        qris.keys().hasOnly(['merchantName', 'nmid', 'qrImageDataUrl']) &&
+        qris.merchantName is string &&
+        qris.merchantName.size() <= 120 &&
+        qris.nmid is string &&
+        qris.nmid.size() <= 80 &&
+        (!('qrImageDataUrl' in qris) || (qris.qrImageDataUrl is string && qris.qrImageDataUrl.size() <= 350000));
+    }
+
+    function isValidItemConfigsList(items) {
+      return items is list &&
+        items.size() >= 1 &&
+        items.size() <= 30 &&
+        items[0] is map;
+    }
+
+    function isValidMembersList(members) {
+      return members is list &&
+        members.size() <= 300 &&
+        (members.size() == 0 || members[0] is map);
+    }
+
+    function isValidSheetIndexList(sheetIndex) {
+      return sheetIndex is list &&
+        sheetIndex.size() <= 1500 &&
+        (sheetIndex.size() == 0 || sheetIndex[0] is map);
+    }
+
+    function isValidLedgerConfig(data) {
+      return data.keys().hasAll([
+          'id',
+          'itemConfigs',
+          'members',
+          'qrisConfig',
+          'activeSheetId',
+          'sheetIndex',
+          'createdAt',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'itemConfigs',
+          'members',
+          'qrisConfig',
+          'activeSheetId',
+          'sheetIndex',
+          'createdAt',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        data.id.size() <= 64 &&
+        isValidItemConfigsList(data.itemConfigs) &&
+        isValidMembersList(data.members) &&
+        isValidQrisConfig(data.qrisConfig) &&
+        isValidId(data.activeSheetId) &&
+        isValidSheetIndexList(data.sheetIndex) &&
+        data.createdAt is timestamp &&
+        data.updatedAt == request.time &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidRowsList(rows) {
+      return rows is list &&
+        rows.size() <= 300 &&
+        (rows.size() == 0 || rows[0] is map);
+    }
+
+    function isValidLedgerSheet(data) {
+      return data.keys().hasAll([
+          'id',
+          'ledgerId',
+          'date',
+          'pageNumber',
+          'esCreamStock',
+          'rows',
+          'serviceNote',
+          'belanjaNote',
+          'pageNote',
+          'rev',
+          'createdAt',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ledgerId',
+          'date',
+          'pageNumber',
+          'esCreamStock',
+          'rows',
+          'serviceNote',
+          'belanjaNote',
+          'pageNote',
+          'rev',
+          'createdAt',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ledgerId) &&
+        data.ledgerId.size() <= 64 &&
+        isValidDateStr(data.date) &&
+        data.pageNumber is int &&
+        data.pageNumber >= 1 &&
+        data.pageNumber <= 100000 &&
+        data.esCreamStock is int &&
+        data.esCreamStock >= 0 &&
+        data.esCreamStock <= 1000000 &&
+        isValidRowsList(data.rows) &&
+        data.serviceNote is string &&
+        data.serviceNote.size() <= 2000 &&
+        data.belanjaNote is string &&
+        data.belanjaNote.size() <= 2000 &&
+        data.pageNote is string &&
+        data.pageNote.size() <= 2000 &&
+        data.rev is int &&
+        data.rev >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt == request.time &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    // --- Collection: /ledgerAccess/{uid} ---
+    match /ledgerAccess/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAuthorizedWriter());
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidId(uid) &&
+        isValidLedgerAccess(incoming()) &&
+        incoming().uid == uid &&
+        isAuthorizedWriter();
+      allow update: if isSignedIn() &&
+        isValidId(uid) &&
+        isValidLedgerAccess(incoming()) &&
+        incoming().uid == uid &&
+        (!('uid' in existing()) || incoming().uid == existing().uid) &&
+        isAuthorizedWriter() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'role', 'active', 'displayName', 'updatedAt', 'updatedBy']);
+      allow delete: if isSignedIn() &&
+        isValidId(uid) &&
+        isAuthorizedWriter() &&
+        uid != request.auth.uid;
+    }
+
+    // --- Collection: /ledgers/{ledgerId} ---
+    match /ledgers/{ledgerId} {
+      allow get: if isSignedIn() && isValidId(ledgerId) && isAuthorizedReader();
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidId(ledgerId) &&
+        isValidLedgerConfig(incoming()) &&
+        incoming().id == ledgerId &&
+        incoming().createdAt == request.time &&
+        isAuthorizedWriter();
+      allow update: if isSignedIn() &&
+        isValidId(ledgerId) &&
+        isValidLedgerConfig(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        isAuthorizedWriter() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'itemConfigs',
+          'members',
+          'qrisConfig',
+          'activeSheetId',
+          'sheetIndex',
+          'updatedAt',
+          'updatedBy'
+        ]);
+      allow delete: if false;
+
+      // --- Subcollection: /ledgers/{ledgerId}/sheets/{sheetId} ---
+      match /sheets/{sheetId} {
+        allow get: if isSignedIn() &&
+          isValidId(ledgerId) &&
+          isValidId(sheetId) &&
+          exists(/databases/$(database)/documents/ledgers/$(ledgerId)) &&
+          isAuthorizedReader();
+        allow list: if false;
+        allow create: if isSignedIn() &&
+          isValidId(ledgerId) &&
+          isValidId(sheetId) &&
+          isValidLedgerSheet(incoming()) &&
+          incoming().id == sheetId &&
+          incoming().ledgerId == ledgerId &&
+          incoming().createdAt == request.time &&
+          existsAfter(/databases/$(database)/documents/ledgers/$(ledgerId)) &&
+          isAuthorizedWriter();
+        allow update: if isSignedIn() &&
+          isValidId(ledgerId) &&
+          isValidId(sheetId) &&
+          isValidLedgerSheet(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().ledgerId == existing().ledgerId &&
+          incoming().createdAt == existing().createdAt &&
+          exists(/databases/$(database)/documents/ledgers/$(ledgerId)) &&
+          isAuthorizedWriter() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'date',
+            'pageNumber',
+            'esCreamStock',
+            'rows',
+            'serviceNote',
+            'belanjaNote',
+            'pageNote',
+            'rev',
+            'updatedAt',
+            'updatedBy'
+          ]);
+        allow delete: if isSignedIn() &&
+          isValidId(ledgerId) &&
+          isValidId(sheetId) &&
+          exists(/databases/$(database)/documents/ledgers/$(ledgerId)) &&
+          isAuthorizedWriter();
+      }
+    }
+  }
+}

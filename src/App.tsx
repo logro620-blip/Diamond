@@ -1,0 +1,2497 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  CloudOff,
+  Download,
+  Eye,
+  EyeOff,
+  History,
+  Lock,
+  Menu,
+  Plus,
+  Printer,
+  QrCode,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Share2,
+  SlidersHorizontal,
+  Unlock,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  User,
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+} from 'firebase/auth';
+import {
+  ActiveTab,
+  ItemCodeConfig,
+  LedgerRow,
+  LedgerSheet,
+  LedgerState,
+  MemberProfile,
+  QrisConfig,
+  RowFilter,
+} from './types/ledger';
+import {
+  DEFAULT_ES_CREAM_STOCK,
+  DEFAULT_QRIS_CONFIG,
+  INITIAL_LEDGER_STATE,
+  calculateRowAdditions,
+  calculateRowRemaining,
+  calculateRowTotal,
+  formatDateIndo,
+  formatRupiah,
+  formatShortDate,
+} from './data/initialData';
+import {
+  auth,
+  formatFirebaseAuthError,
+  formatFirestoreErrorMessage,
+} from './lib/firebase';
+import {
+  CloudSyncStatus,
+  LedgerAccessRecord,
+  LedgerRole,
+  RemoteLedgerConfig,
+  SheetIndexEntry,
+  deleteSheetInCloud,
+  fetchLedgerConfigOnce,
+  fetchSheetOnce,
+  migrateLedgerToCloud,
+  saveConfigToCloud,
+  saveSheetToCloud,
+  subscribeAccessRecord,
+  subscribeLedgerConfig,
+  subscribeSheet,
+} from './lib/ledgerSync';
+import { SummaryStrip } from './components/SummaryStrip';
+import { LedgerGrid } from './components/LedgerGrid';
+import { NewSheetModal } from './components/NewSheetModal';
+import { MembersView } from './components/MembersView';
+import { CodeSettingsView } from './components/CodeSettingsView';
+import { RecapHistoryView } from './components/RecapHistoryView';
+import { PaymentMenuView } from './components/PaymentMenuView';
+import { FirebaseAuthModal } from './components/FirebaseAuthModal';
+
+const STORAGE_KEY = 'buku-harian-ledger-v1';
+const CLOUD_CACHE_KEY = 'buku-harian-cloud-cache-v1';
+const LOCAL_BACKUP_KEY = 'buku-harian-ledger-local-backup-v1';
+const PRICE_MIGRATION_KEY = 'buku-harian-mig-s192-c9';
+const LABEL_MIGRATION_KEY = 'buku-harian-mig-labels-v1';
+const SDK_MIGRATION_KEY = 'buku-harian-mig-sdk-v1';
+const DAILY_ROLLOVER_KEY = 'buku-harian-last-rollover-date';
+const MONTHLY_RESET_KEY = 'buku-harian-monthly-reset-v1';
+const ADMIN_SESSION_KEY = 'buku-harian-admin-v1';
+const ADMIN_ACCESS_CODE = 'mahfudin';
+const BOOTSTRAPPED_ADMIN_EMAIL = 'logro620@gmail.com';
+
+function getLocalTodayDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function createBlankSheetForDate(dateStr: string, state: LedgerState): LedgerSheet {
+  const maxPage =
+    state.sheets.length > 0
+      ? Math.max(...state.sheets.map((s) => s.pageNumber))
+      : 0;
+
+  const previousSheets = [...state.sheets]
+    .filter((s) => s.date < dateStr)
+    .sort((a, b) => {
+      if (b.date !== a.date) return b.date.localeCompare(a.date);
+      return b.pageNumber - a.pageNumber;
+    });
+
+  const sourceSheet =
+    previousSheets[0] ??
+    [...state.sheets].sort((a, b) => {
+      if (b.date !== a.date) return b.date.localeCompare(a.date);
+      return b.pageNumber - a.pageNumber;
+    })[0];
+
+  const sourceRowMap = new Map<number, LedgerRow>(
+    (sourceSheet?.rows ?? []).map((r) => [r.rowNo, r])
+  );
+
+  const maxSourceRow =
+    sourceSheet && sourceSheet.rows.length > 0
+      ? Math.max(...sourceSheet.rows.map((r) => r.rowNo))
+      : 0;
+  const maxMemberRow =
+    state.members.length > 0
+      ? Math.max(...state.members.map((m) => m.rowNo))
+      : 27;
+  const rowCount = Math.max(27, maxMemberRow, maxSourceRow);
+
+  const esCreamCode =
+    state.itemConfigs.find((c) => c.code.toUpperCase() === 'S')?.code ?? 'S';
+  const prevEsCreamStock = sourceSheet?.esCreamStock ?? DEFAULT_ES_CREAM_STOCK;
+  const prevEsCreamOut = (sourceSheet?.rows ?? []).reduce(
+    (sum, r) => sum + (r.quantities[esCreamCode] || 0),
+    0
+  );
+  const nextEsCreamStock = Math.max(0, prevEsCreamStock - prevEsCreamOut);
+
+  return {
+    id: `sheet-${dateStr}-${Date.now()}`,
+    date: dateStr,
+    pageNumber: maxPage + 1,
+    esCreamStock: nextEsCreamStock,
+    rows: Array.from({ length: rowCount }, (_, i) => {
+      const rowNo = i + 1;
+      const prevRow = sourceRowMap.get(rowNo);
+      const rem = prevRow ? calculateRowRemaining(prevRow, state.itemConfigs) : 0;
+      return {
+        rowNo,
+        quantities: {},
+        saldoAwal: rem > 0 ? rem : 0,
+        bayar: 0,
+        paymentMethod: 'cash',
+        service: '',
+        belanja: '',
+        catatan: '',
+      };
+    }),
+    serviceNote: '',
+    belanjaNote: '',
+    pageNote: '',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function applyDailyRollover(currentState: LedgerState): LedgerState {
+  const today = getLocalTodayDate();
+  const currentMonthKey = today.slice(0, 7);
+  const isFirstOfMonth = today.endsWith('-01');
+  try {
+    const lastRollover = localStorage.getItem(DAILY_ROLLOVER_KEY);
+    const lastMonthlyReset = localStorage.getItem(MONTHLY_RESET_KEY);
+    const needsMonthlyReset = isFirstOfMonth && lastMonthlyReset !== currentMonthKey;
+
+    if (lastRollover === today && !needsMonthlyReset) {
+      return currentState;
+    }
+
+    const existingTodaySheet = currentState.sheets.find((s) => s.date === today);
+    localStorage.setItem(DAILY_ROLLOVER_KEY, today);
+    if (isFirstOfMonth || !lastMonthlyReset) {
+      localStorage.setItem(MONTHLY_RESET_KEY, currentMonthKey);
+    }
+
+    if (existingTodaySheet) {
+      return {
+        ...currentState,
+        activeSheetId: existingTodaySheet.id,
+      };
+    }
+
+    // Create a fresh sheet for the new day/month (carries forward Sisa & Sisa Es Cream; Bulanan resets to 0)
+    const newBlankSheet = createBlankSheetForDate(today, currentState);
+    return {
+      ...currentState,
+      sheets: [newBlankSheet, ...currentState.sheets],
+      activeSheetId: newBlankSheet.id,
+    };
+  } catch {
+    return currentState;
+  }
+}
+
+function loadInitialState(): LedgerState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      localStorage.setItem(PRICE_MIGRATION_KEY, '1');
+      localStorage.setItem(LABEL_MIGRATION_KEY, '1');
+      localStorage.setItem(SDK_MIGRATION_KEY, '1');
+      return applyDailyRollover(INITIAL_LEDGER_STATE);
+    }
+    const parsed = JSON.parse(raw) as LedgerState;
+    if (
+      parsed &&
+      Array.isArray(parsed.sheets) &&
+      parsed.sheets.length > 0 &&
+      Array.isArray(parsed.itemConfigs)
+    ) {
+      let hydrated = parsed;
+      if (!localStorage.getItem(PRICE_MIGRATION_KEY)) {
+        const updatedConfigs = hydrated.itemConfigs.map((cfg) => {
+          const upper = cfg.code.toUpperCase();
+          if (upper === 'S') {
+            return { ...cfg, price: 192000 };
+          }
+          if (upper === 'C') {
+            return { ...cfg, price: 9000 };
+          }
+          return cfg;
+        });
+        localStorage.setItem(PRICE_MIGRATION_KEY, '1');
+        hydrated = { ...hydrated, itemConfigs: updatedConfigs };
+      }
+      if (!localStorage.getItem(LABEL_MIGRATION_KEY)) {
+        const labelMap: Record<string, string> = {
+          S: 'Es Cream',
+          T: 'Tawar',
+          M: 'Manis',
+          J: 'Jumbo',
+          I: 'Ikan',
+          C: 'Cup',
+        };
+        const updatedConfigs = hydrated.itemConfigs.map((cfg) => {
+          const upper = cfg.code.toUpperCase();
+          const newLabel = labelMap[upper];
+          return newLabel ? { ...cfg, label: newLabel } : cfg;
+        });
+        localStorage.setItem(LABEL_MIGRATION_KEY, '1');
+        hydrated = { ...hydrated, itemConfigs: updatedConfigs };
+      }
+      if (!localStorage.getItem(SDK_MIGRATION_KEY)) {
+        const hasSdk = hydrated.itemConfigs.some(
+          (c) => c.code.toUpperCase() === 'SDK'
+        );
+        if (!hasSdk) {
+          hydrated = {
+            ...hydrated,
+            itemConfigs: [
+              ...hydrated.itemConfigs,
+              { id: 'code-sdk', code: 'SDK', label: 'SDK', price: 3000 },
+            ],
+          };
+        }
+        localStorage.setItem(SDK_MIGRATION_KEY, '1');
+      }
+      return applyDailyRollover(hydrated);
+    }
+  } catch {
+    // Fallback to initial sample ledger
+  }
+  return applyDailyRollover(INITIAL_LEDGER_STATE);
+}
+
+export default function App() {
+  const [state, setState] = useState<LedgerState>(loadInitialState);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('ledger');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [rowFilter, setRowFilter] = useState<RowFilter>('all');
+  const [isNewSheetOpen, setIsNewSheetOpen] = useState(false);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ADMIN_SESSION_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
+  const [adminCodeInput, setAdminCodeInput] = useState('');
+  const [adminCodeError, setAdminCodeError] = useState('');
+  const [showAdminCode, setShowAdminCode] = useState(false);
+
+  // Firebase Auth, ledgerAccess, and Cloud Sync state
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [accessRecord, setAccessRecord] = useState<LedgerAccessRecord | null>(null);
+  const [accessResolved, setAccessResolved] = useState(false);
+  const [remoteConfig, setRemoteConfig] = useState<RemoteLedgerConfig | null>(null);
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('offline');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [isCloudModalOpen, setIsCloudModalOpen] = useState(false);
+  const [syncRetryNonce, setSyncRetryNonce] = useState(0);
+  const [authTick, setAuthTick] = useState(0);
+  const [shareFeedback, setShareFeedback] = useState<'idle' | 'copied' | 'shared'>('idle');
+  const [hasLocalBackup, setHasLocalBackup] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem(LOCAL_BACKUP_KEY) || localStorage.getItem(STORAGE_KEY));
+    } catch {
+      return false;
+    }
+  });
+
+  const stateRef = useRef<LedgerState>(state);
+  stateRef.current = state;
+  const remoteConfigRef = useRef<RemoteLedgerConfig | null>(remoteConfig);
+  remoteConfigRef.current = remoteConfig;
+  const dirtySheetIdsRef = useRef<Set<string>>(new Set());
+  const dirtyConfigRef = useRef<boolean>(false);
+  const flushTimerRef = useRef<number | null>(null);
+  const isFlushingRef = useRef<boolean>(false);
+  const syncedRevsRef = useRef<Map<string, number>>(new Map());
+  const initialCloudMigrationAttemptedRef = useRef<boolean>(false);
+  const lastRemoteActiveSheetIdRef = useRef<string | null>(null);
+
+  const isEmailVerified = useMemo(() => {
+    void authTick;
+    return Boolean(firebaseUser?.emailVerified);
+  }, [firebaseUser, authTick]);
+
+  const effectiveRole: LedgerRole | null = useMemo(() => {
+    if (!firebaseUser) return null;
+    if (
+      firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL &&
+      isEmailVerified
+    ) {
+      return 'admin';
+    }
+    if (accessRecord && accessRecord.active) {
+      return accessRecord.role;
+    }
+    return null;
+  }, [firebaseUser, accessRecord, isEmailVerified]);
+
+  // When signed into Firebase, admin editing requires ledgerAccess admin role AND mahfudin unlock
+  const isAdmin = useMemo(() => {
+    if (!firebaseUser) {
+      return isAdminUnlocked;
+    }
+    return effectiveRole === 'admin' && isAdminUnlocked;
+  }, [firebaseUser, effectiveRole, isAdminUnlocked]);
+
+  const canWriteCloud = Boolean(
+    firebaseUser &&
+      isEmailVerified &&
+      effectiveRole === 'admin' &&
+      isAdmin
+  );
+  const canWriteCloudRef = useRef(canWriteCloud);
+  canWriteCloudRef.current = canWriteCloud;
+  const firebaseUserRef = useRef(firebaseUser);
+  firebaseUserRef.current = firebaseUser;
+
+  const ensureLocalBackupSaved = useCallback(() => {
+    try {
+      if (!localStorage.getItem(LOCAL_BACKUP_KEY)) {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          localStorage.setItem(LOCAL_BACKUP_KEY, raw);
+          setHasLocalBackup(true);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const flushCloudWrites = useCallback(async () => {
+    const user = firebaseUserRef.current;
+    if (!user || !canWriteCloudRef.current) return;
+    if (isFlushingRef.current) return;
+
+    const dirtySheets = Array.from(dirtySheetIdsRef.current);
+    const configDirty = dirtyConfigRef.current;
+    if (dirtySheets.length === 0 && !configDirty) return;
+
+    isFlushingRef.current = true;
+    setSyncStatus('syncing');
+    setSyncError(null);
+
+    try {
+      const currentState = stateRef.current;
+      let latestIndex: SheetIndexEntry[] =
+        remoteConfigRef.current?.sheetIndex ??
+        currentState.sheets.map((s) => ({
+          id: s.id,
+          date: s.date,
+          pageNumber: s.pageNumber,
+          rev: 1,
+        }));
+
+      if (!remoteConfigRef.current) {
+        const fetched = await fetchLedgerConfigOnce();
+        if (!fetched) {
+          const res = await migrateLedgerToCloud(currentState, user.uid, null);
+          if (res.uploadedSheets > 0) {
+            for (const s of currentState.sheets) {
+              syncedRevsRef.current.set(s.id, 1);
+            }
+            const refreshed = await fetchLedgerConfigOnce();
+            if (refreshed) {
+              remoteConfigRef.current = refreshed;
+              setRemoteConfig(refreshed);
+              latestIndex = refreshed.sheetIndex;
+            }
+          }
+          dirtySheetIdsRef.current.clear();
+          dirtyConfigRef.current = false;
+          setSyncStatus('synced');
+          setLastSyncedAt(new Date().toISOString());
+          return;
+        }
+        remoteConfigRef.current = fetched;
+        setRemoteConfig(fetched);
+        latestIndex = fetched.sheetIndex;
+      }
+
+      if (configDirty) {
+        await saveConfigToCloud(
+          {
+            itemConfigs: currentState.itemConfigs,
+            members: currentState.members,
+            qrisConfig: currentState.qrisConfig,
+            activeSheetId: currentState.activeSheetId,
+            sheetIndex: latestIndex,
+          },
+          user.uid
+        );
+        dirtyConfigRef.current = false;
+        if (remoteConfigRef.current) {
+          remoteConfigRef.current = {
+            ...remoteConfigRef.current,
+            activeSheetId: currentState.activeSheetId,
+            sheetIndex: latestIndex,
+          };
+        }
+      }
+
+      for (const sheetId of dirtySheets) {
+        const sheet = currentState.sheets.find((s) => s.id === sheetId);
+        if (!sheet) {
+          dirtySheetIdsRef.current.delete(sheetId);
+          continue;
+        }
+        latestIndex = await saveSheetToCloud(
+          sheet,
+          user.uid,
+          latestIndex,
+          currentState.activeSheetId === sheet.id ? sheet.id : undefined
+        );
+        const entry = latestIndex.find((e) => e.id === sheet.id);
+        if (entry) {
+          syncedRevsRef.current.set(sheet.id, entry.rev);
+        }
+        if (remoteConfigRef.current) {
+          remoteConfigRef.current = {
+            ...remoteConfigRef.current,
+            sheetIndex: latestIndex,
+            activeSheetId:
+              currentState.activeSheetId === sheet.id
+                ? sheet.id
+                : remoteConfigRef.current.activeSheetId,
+          };
+        }
+        dirtySheetIdsRef.current.delete(sheetId);
+      }
+
+      setSyncStatus('synced');
+      setLastSyncedAt(new Date().toISOString());
+    } catch (err) {
+      setSyncStatus('error');
+      setSyncError(formatFirestoreErrorMessage(err));
+    } finally {
+      isFlushingRef.current = false;
+      if (dirtySheetIdsRef.current.size > 0 || dirtyConfigRef.current) {
+        flushTimerRef.current = window.setTimeout(() => {
+          void flushCloudWrites();
+        }, 600);
+      }
+    }
+  }, []);
+
+  const scheduleCloudSync = useCallback(
+    (opts: { sheetId?: string; config?: boolean; immediate?: boolean }) => {
+      if (!canWriteCloudRef.current) return;
+      if (opts.sheetId) {
+        dirtySheetIdsRef.current.add(opts.sheetId);
+      }
+      if (opts.config) {
+        dirtyConfigRef.current = true;
+      }
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      if (opts.immediate) {
+        void flushCloudWrites();
+      } else {
+        setSyncStatus('syncing');
+        flushTimerRef.current = window.setTimeout(() => {
+          flushTimerRef.current = null;
+          void flushCloudWrites();
+        }, 450);
+      }
+    },
+    [flushCloudWrites]
+  );
+
+  // Firebase Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      initialCloudMigrationAttemptedRef.current = false;
+      lastRemoteActiveSheetIdRef.current = null;
+      syncedRevsRef.current.clear();
+      if (!user) {
+        setAccessRecord(null);
+        setAccessResolved(false);
+        setRemoteConfig(null);
+        setSyncStatus('offline');
+        setSyncError(null);
+        dirtySheetIdsRef.current.clear();
+        dirtyConfigRef.current = false;
+      } else {
+        setAccessResolved(false);
+        setSyncStatus('connecting');
+        setSyncError(null);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Subscribe to ledgerAccess/{uid} when logged in
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    const unsub = subscribeAccessRecord(
+      firebaseUser.uid,
+      (record) => {
+        setAccessRecord(record);
+        setAccessResolved(true);
+      },
+      (err) => {
+        setAccessResolved(true);
+        setSyncStatus('error');
+        setSyncError(formatFirestoreErrorMessage(err));
+      }
+    );
+    return () => unsub();
+  }, [authReady, firebaseUser, syncRetryNonce]);
+
+  // Enforce viewer role lock when Firebase account is viewer/unauthorized
+  useEffect(() => {
+    if (firebaseUser && accessResolved && effectiveRole !== 'admin') {
+      setIsAdminUnlocked(false);
+      setActiveTab('ledger');
+    }
+  }, [firebaseUser, accessResolved, effectiveRole]);
+
+  // Subscribe to /ledgers/main config & sheets when authorized
+  useEffect(() => {
+    if (!firebaseUser || !accessResolved) return;
+
+    if (effectiveRole === null) {
+      setSyncStatus('unauthorized');
+      setSyncError(null);
+      return;
+    }
+
+    if (effectiveRole === 'admin' && !firebaseUser.emailVerified) {
+      setSyncStatus('unverified');
+    } else {
+      setSyncStatus('connecting');
+    }
+
+    let cancelled = false;
+    const unsubConfig = subscribeLedgerConfig(
+      async (config) => {
+        if (cancelled) return;
+
+        if (!config) {
+          setRemoteConfig(null);
+          if (
+            effectiveRole === 'admin' &&
+            firebaseUser.emailVerified &&
+            !initialCloudMigrationAttemptedRef.current
+          ) {
+            initialCloudMigrationAttemptedRef.current = true;
+            try {
+              setSyncStatus('syncing');
+              ensureLocalBackupSaved();
+              const res = await migrateLedgerToCloud(stateRef.current, firebaseUser.uid, null);
+              if (res.uploadedSheets > 0) {
+                for (const s of stateRef.current.sheets) {
+                  syncedRevsRef.current.set(s.id, 1);
+                }
+              }
+              setLastSyncedAt(new Date().toISOString());
+              setSyncStatus('synced');
+            } catch (err) {
+              setSyncStatus('error');
+              setSyncError(formatFirestoreErrorMessage(err));
+            }
+          } else {
+            setSyncStatus(
+              effectiveRole === 'admin' && !firebaseUser.emailVerified
+                ? 'unverified'
+                : 'synced'
+            );
+          }
+          return;
+        }
+
+        ensureLocalBackupSaved();
+        remoteConfigRef.current = config;
+        setRemoteConfig(config);
+
+        const prevRemoteActiveId = lastRemoteActiveSheetIdRef.current;
+        const remoteActiveChanged =
+          prevRemoteActiveId !== null && prevRemoteActiveId !== config.activeSheetId;
+        const isFirstRemoteSync = prevRemoteActiveId === null;
+        lastRemoteActiveSheetIdRef.current = config.activeSheetId;
+
+        // Fetch any sheets from sheetIndex whose revision changed or are missing locally
+        const localSheetMap = new Map(stateRef.current.sheets.map((s) => [s.id, s]));
+        const toFetch = config.sheetIndex.filter((entry) => {
+          if (dirtySheetIdsRef.current.has(entry.id)) return false;
+          const knownRev = syncedRevsRef.current.get(entry.id);
+          return !localSheetMap.has(entry.id) || knownRev !== entry.rev;
+        });
+
+        let fetchedSheets: Array<LedgerSheet & { rev: number }> = [];
+        let fetchError: unknown = null;
+        if (toFetch.length > 0) {
+          const settled = await Promise.allSettled(
+            toFetch.map((entry) => fetchSheetOnce(entry.id))
+          );
+          for (const item of settled) {
+            if (item.status === 'fulfilled' && item.value !== null) {
+              fetchedSheets.push(item.value);
+            } else if (item.status === 'rejected' && !fetchError) {
+              fetchError = item.reason;
+            }
+          }
+          if (fetchError && !cancelled) {
+            setSyncStatus('error');
+            setSyncError(formatFirestoreErrorMessage(fetchError));
+          }
+        }
+
+        if (cancelled) return;
+
+        setState((prev) => {
+          const mergedMap = new Map<string, LedgerSheet>();
+          for (const entry of config.sheetIndex) {
+            const fetched = fetchedSheets.find((f) => f.id === entry.id);
+            const existingLocal = prev.sheets.find((s) => s.id === entry.id);
+            const knownRev = syncedRevsRef.current.get(entry.id) ?? 0;
+
+            if (fetched && fetched.rev >= knownRev) {
+              syncedRevsRef.current.set(entry.id, fetched.rev);
+              const { rev: _rev, ...sheetOnly } = fetched;
+              mergedMap.set(entry.id, sheetOnly);
+            } else if (existingLocal) {
+              mergedMap.set(entry.id, existingLocal);
+            }
+          }
+
+          // Keep any dirty unsaved local sheets so user edits are never dropped
+          for (const dirtyId of dirtySheetIdsRef.current) {
+            const dirtyLocal = prev.sheets.find((s) => s.id === dirtyId);
+            if (dirtyLocal) {
+              mergedMap.set(dirtyId, dirtyLocal);
+            }
+          }
+
+          const mergedSheets = Array.from(mergedMap.values()).sort((a, b) => {
+            if (b.date !== a.date) return b.date.localeCompare(a.date);
+            return b.pageNumber - a.pageNumber;
+          });
+
+          const resolvedSheets =
+            mergedSheets.length > 0 ? mergedSheets : prev.sheets;
+          const hasRemoteActive = resolvedSheets.some(
+            (s) => s.id === config.activeSheetId
+          );
+          const keepCurrentActive = resolvedSheets.some(
+            (s) => s.id === prev.activeSheetId
+          );
+
+          const shouldFollowRemoteActive =
+            hasRemoteActive &&
+            dirtySheetIdsRef.current.size === 0 &&
+            (!keepCurrentActive ||
+              (!canWriteCloudRef.current && (isFirstRemoteSync || remoteActiveChanged)));
+
+          const nextActiveId = shouldFollowRemoteActive
+            ? config.activeSheetId
+            : keepCurrentActive
+            ? prev.activeSheetId
+            : hasRemoteActive
+            ? config.activeSheetId
+            : resolvedSheets[0]?.id ?? prev.activeSheetId;
+
+          return {
+            itemConfigs:
+              !dirtyConfigRef.current && config.itemConfigs.length > 0
+                ? config.itemConfigs
+                : prev.itemConfigs,
+            members:
+              !dirtyConfigRef.current && config.members.length > 0
+                ? config.members
+                : prev.members,
+            qrisConfig: !dirtyConfigRef.current
+              ? config.qrisConfig
+              : prev.qrisConfig,
+            sheets: resolvedSheets,
+            activeSheetId: nextActiveId,
+          };
+        });
+
+        setLastSyncedAt(new Date().toISOString());
+        if (effectiveRole === 'admin' && !firebaseUser.emailVerified) {
+          setSyncStatus('unverified');
+        } else if (
+          !fetchError &&
+          dirtySheetIdsRef.current.size === 0 &&
+          !dirtyConfigRef.current
+        ) {
+          setSyncStatus('synced');
+          setSyncError(null);
+        }
+      },
+      (err) => {
+        if (cancelled) return;
+        setSyncStatus('error');
+        setSyncError(formatFirestoreErrorMessage(err));
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubConfig();
+    };
+  }, [firebaseUser, accessResolved, effectiveRole, syncRetryNonce, ensureLocalBackupSaved]);
+
+  const hasRemoteActiveSheet = useMemo(() => {
+    if (!remoteConfig || !state.activeSheetId) return false;
+    return remoteConfig.sheetIndex.some((e) => e.id === state.activeSheetId);
+  }, [remoteConfig, state.activeSheetId]);
+
+  // Real-time listener for the currently active sheet
+  useEffect(() => {
+    if (!firebaseUser || !accessResolved || !effectiveRole || !hasRemoteActiveSheet) return;
+    const activeId = state.activeSheetId;
+    if (!activeId) return;
+
+    const unsub = subscribeSheet(
+      activeId,
+      (remoteSheet) => {
+        if (!remoteSheet) return;
+        if (dirtySheetIdsRef.current.has(remoteSheet.id)) return;
+        syncedRevsRef.current.set(remoteSheet.id, remoteSheet.rev);
+        const { rev: _rev, ...sheetOnly } = remoteSheet;
+
+        setState((prev) => {
+          const exists = prev.sheets.some((s) => s.id === sheetOnly.id);
+          const nextSheets = exists
+            ? prev.sheets.map((s) => (s.id === sheetOnly.id ? sheetOnly : s))
+            : [sheetOnly, ...prev.sheets];
+          return {
+            ...prev,
+            sheets: nextSheets,
+          };
+        });
+        setLastSyncedAt(new Date().toISOString());
+        if (
+          !(effectiveRole === 'admin' && !firebaseUser.emailVerified) &&
+          dirtySheetIdsRef.current.size === 0 &&
+          !dirtyConfigRef.current
+        ) {
+          setSyncStatus('synced');
+          setSyncError(null);
+        }
+      },
+      (err) => {
+        setSyncStatus('error');
+        setSyncError(formatFirestoreErrorMessage(err));
+      }
+    );
+
+    return () => unsub();
+  }, [
+    firebaseUser,
+    accessResolved,
+    effectiveRole,
+    hasRemoteActiveSheet,
+    state.activeSheetId,
+    syncRetryNonce,
+  ]);
+
+  const openAdminModal = () => {
+    setAdminCodeInput('');
+    setAdminCodeError('');
+    setShowAdminCode(false);
+    setIsAdminModalOpen(true);
+  };
+
+  const handleAdminLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (firebaseUser && effectiveRole !== 'admin') {
+      setAdminCodeError(
+        effectiveRole === 'viewer'
+          ? 'Akun Firebase Anda berstatus Viewer di ledgerAccess. Hanya role admin yang dapat mengedit.'
+          : 'UID Anda belum terdaftar sebagai admin di koleksi ledgerAccess.'
+      );
+      return;
+    }
+    if (adminCodeInput.trim().toLowerCase() === ADMIN_ACCESS_CODE) {
+      setIsAdminUnlocked(true);
+      try {
+        localStorage.setItem(ADMIN_SESSION_KEY, '1');
+      } catch {
+        // Ignore storage errors
+      }
+      setIsAdminModalOpen(false);
+      setAdminCodeInput('');
+      setAdminCodeError('');
+    } else {
+      setAdminCodeError('Kode akses salah. Masukkan kode admin yang benar.');
+    }
+  };
+
+  const handleAdminLogout = () => {
+    setIsAdminUnlocked(false);
+    try {
+      localStorage.removeItem(ADMIN_SESSION_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setActiveTab('ledger');
+    setIsMobileSidebarOpen(false);
+    setConfirmReset(false);
+    setIsNewSheetOpen(false);
+  };
+
+  // Preserve old localStorage (STORAGE_KEY) untouched when signed into Firebase; save offline edits to STORAGE_KEY and cloud cache to CLOUD_CACHE_KEY
+  useEffect(() => {
+    try {
+      const targetKey = firebaseUser ? CLOUD_CACHE_KEY : STORAGE_KEY;
+      localStorage.setItem(targetKey, JSON.stringify(state));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [state, firebaseUser]);
+
+  // Flush pending cloud writes when app moves to background
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden' && canWriteCloudRef.current) {
+        void flushCloudWrites();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [flushCloudWrites]);
+
+  // Automatically open a fresh blank sheet when the calendar day changes (and reset Bulanan on the 1st)
+  useEffect(() => {
+    const checkDayRollover = () => {
+      // Viewers receive daily sheets from Admin via Firestore sync
+      if (firebaseUser && effectiveRole !== 'admin') return;
+      const today = getLocalTodayDate();
+      const currentMonthKey = today.slice(0, 7);
+      try {
+        const needsMonthlyReset =
+          today.endsWith('-01') &&
+          localStorage.getItem(MONTHLY_RESET_KEY) !== currentMonthKey;
+        if (localStorage.getItem(DAILY_ROLLOVER_KEY) === today && !needsMonthlyReset) {
+          return;
+        }
+      } catch {
+        return;
+      }
+      setState((prev) => {
+        const next = applyDailyRollover(prev);
+        if (
+          next !== prev &&
+          canWriteCloudRef.current &&
+          next.sheets[0] &&
+          !prev.sheets.some((s) => s.id === next.sheets[0].id)
+        ) {
+          scheduleCloudSync({
+            sheetId: next.sheets[0].id,
+            config: true,
+            immediate: true,
+          });
+        }
+        return next;
+      });
+    };
+
+    const intervalId = window.setInterval(checkDayRollover, 60_000);
+    window.addEventListener('focus', checkDayRollover);
+    document.addEventListener('visibilitychange', checkDayRollover);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', checkDayRollover);
+      document.removeEventListener('visibilitychange', checkDayRollover);
+    };
+  }, [firebaseUser, effectiveRole, scheduleCloudSync]);
+
+  const activeSheet = useMemo(() => {
+    return (
+      state.sheets.find((s) => s.id === state.activeSheetId) ?? state.sheets[0]
+    );
+  }, [state.sheets, state.activeSheetId]);
+
+  const sortedSheets = useMemo(() => {
+    return [...state.sheets].sort((a, b) => {
+      if (b.date !== a.date) return b.date.localeCompare(a.date);
+      return b.pageNumber - a.pageNumber;
+    });
+  }, [state.sheets]);
+
+  const memberNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const m of state.members) {
+      if (m.name) map.set(m.rowNo, m.name.toLowerCase());
+    }
+    return map;
+  }, [state.members]);
+
+  const filteredRows = useMemo(() => {
+    if (!activeSheet) return [];
+    return activeSheet.rows.filter((row) => {
+      const total = calculateRowTotal(row, state.itemConfigs);
+      const remaining = calculateRowRemaining(row, state.itemConfigs);
+
+      if (rowFilter === 'active') {
+        const hasQty = state.itemConfigs.some(
+          (c) => (row.quantities[c.code] || 0) > 0
+        );
+        if (
+          total === 0 &&
+          row.bayar === 0 &&
+          !hasQty &&
+          !(row.service ?? '').trim() &&
+          !(row.belanja ?? '').trim() &&
+          !row.catatan.trim()
+        ) {
+          return false;
+        }
+      } else if (rowFilter === 'paid') {
+        if (!(total > 0 && remaining === 0)) return false;
+      } else if (rowFilter === 'unpaid') {
+        if (remaining <= 0) return false;
+      }
+
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase();
+        const name = memberNameMap.get(row.rowNo) ?? '';
+        const matchesNo = String(row.rowNo).includes(q);
+        const matchesName = name.includes(q);
+        const matchesService = (row.service ?? '').toLowerCase().includes(q);
+        const matchesBelanja = (row.belanja ?? '').toLowerCase().includes(q);
+        const matchesNote = row.catatan.toLowerCase().includes(q);
+        if (!matchesNo && !matchesName && !matchesService && !matchesBelanja && !matchesNote) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [activeSheet, state.itemConfigs, rowFilter, searchQuery, memberNameMap]);
+
+  const updateActiveSheet = (updater: (sheet: LedgerSheet) => LedgerSheet) => {
+    if (!isAdmin) return;
+    setState((prev) => ({
+      ...prev,
+      sheets: prev.sheets.map((s) =>
+        s.id === activeSheet.id
+          ? { ...updater(s), updatedAt: new Date().toISOString() }
+          : s
+      ),
+    }));
+    scheduleCloudSync({ sheetId: activeSheet.id });
+  };
+
+  const handleUpdateRow = (
+    rowNo: number,
+    updater: (prevRow: LedgerRow) => LedgerRow
+  ) => {
+    if (!isAdmin) return;
+    updateActiveSheet((sheet) => ({
+      ...sheet,
+      rows: sheet.rows.map((r) => (r.rowNo === rowNo ? updater(r) : r)),
+    }));
+  };
+
+  const handleAddRow = () => {
+    if (!isAdmin) return;
+    const maxSheetRow =
+      activeSheet.rows.length > 0
+        ? Math.max(...activeSheet.rows.map((r) => r.rowNo))
+        : 0;
+    const maxMemberRow =
+      state.members.length > 0
+        ? Math.max(...state.members.map((m) => m.rowNo))
+        : 0;
+    const nextNo = Math.max(maxSheetRow, maxMemberRow) + 1;
+
+    setState((prev) => ({
+      ...prev,
+      members: prev.members.some((m) => m.rowNo === nextNo)
+        ? prev.members
+        : [...prev.members, { rowNo: nextNo, name: '' }],
+      sheets: prev.sheets.map((s) =>
+        s.id === activeSheet.id
+          ? {
+              ...s,
+              rows: [
+                ...s.rows,
+                {
+                  rowNo: nextNo,
+                  quantities: {},
+                  saldoAwal: 0,
+                  bayar: 0,
+                  service: '',
+                  belanja: '',
+                  catatan: '',
+                },
+              ],
+              updatedAt: new Date().toISOString(),
+            }
+          : s
+      ),
+    }));
+    scheduleCloudSync({ sheetId: activeSheet.id, config: true });
+  };
+
+  const handleCreateSheet = (options: {
+    date: string;
+    pageNumber: number;
+    carryForwardBalances: boolean;
+    rowCount: number;
+  }) => {
+    if (!isAdmin) return;
+    const newId = `sheet-${options.date}-${Date.now()}`;
+    let rows: LedgerRow[];
+
+    if (options.carryForwardBalances && activeSheet) {
+      rows = activeSheet.rows.map((prevRow) => {
+        const rem = calculateRowRemaining(prevRow, state.itemConfigs);
+        return {
+          rowNo: prevRow.rowNo,
+          quantities: {},
+          saldoAwal: rem > 0 ? rem : 0,
+          bayar: 0,
+          service: '',
+          belanja: '',
+          catatan: '',
+        };
+      });
+    } else {
+      rows = Array.from({ length: options.rowCount }, (_, i) => ({
+        rowNo: i + 1,
+        quantities: {},
+        saldoAwal: 0,
+        bayar: 0,
+        service: '',
+        belanja: '',
+        catatan: '',
+      }));
+    }
+
+    const esCreamCode =
+      state.itemConfigs.find((c) => c.code.toUpperCase() === 'S')?.code ?? 'S';
+    const nextEsCreamStock = activeSheet
+      ? Math.max(
+          0,
+          (activeSheet.esCreamStock ?? DEFAULT_ES_CREAM_STOCK) -
+            activeSheet.rows.reduce(
+              (sum, r) => sum + (r.quantities[esCreamCode] || 0),
+              0
+            )
+        )
+      : DEFAULT_ES_CREAM_STOCK;
+
+    const newSheet: LedgerSheet = {
+      id: newId,
+      date: options.date,
+      pageNumber: options.pageNumber,
+      esCreamStock: nextEsCreamStock,
+      rows,
+      serviceNote: '',
+      belanjaNote: '',
+      pageNote: '',
+      updatedAt: new Date().toISOString(),
+    };
+
+    setState((prev) => ({
+      ...prev,
+      sheets: [newSheet, ...prev.sheets],
+      activeSheetId: newId,
+    }));
+    setActiveTab('ledger');
+    setRowFilter('all');
+    setSearchQuery('');
+    scheduleCloudSync({ sheetId: newId, config: true, immediate: true });
+  };
+
+  const handleExportCsv = (sheet: LedgerSheet) => {
+    const codeHeaders = state.itemConfigs.map((c) => c.code);
+    const header = [
+      'No',
+      'Nama',
+      ...codeHeaders,
+      'Sisa',
+      'Tambahan',
+      'Total Tagihan',
+      'Bayar',
+      'Metode Bayar',
+      'Sisa Akhir',
+      'Service',
+      'Belanja',
+      'Catatan',
+    ];
+
+    const memberMap = new Map(state.members.map((m) => [m.rowNo, m.name]));
+    const lines = [header.join(',')];
+
+    for (const row of sheet.rows) {
+      const additions = calculateRowAdditions(row, state.itemConfigs);
+      const total = calculateRowTotal(row, state.itemConfigs);
+      const rem = calculateRowRemaining(row, state.itemConfigs);
+      const name = memberMap.get(row.rowNo) ?? '';
+      const escapedService = `"${(row.service || '').replace(/"/g, '""')}"`;
+      const escapedBelanja = `"${(row.belanja || '').replace(/"/g, '""')}"`;
+      const escapedNote = `"${(row.catatan || '').replace(/"/g, '""')}"`;
+      const escapedName = `"${name.replace(/"/g, '""')}"`;
+      const methodLabel =
+        row.bayar > 0 ? ((row.paymentMethod ?? 'cash') === 'qris' ? 'QRIS' : 'Cash') : '-';
+
+      lines.push(
+        [
+          row.rowNo,
+          escapedName,
+          ...codeHeaders.map((code) => row.quantities[code] || 0),
+          row.saldoAwal,
+          additions,
+          total,
+          row.bayar,
+          methodLabel,
+          rem,
+          escapedService,
+          escapedBelanja,
+          escapedNote,
+        ].join(',')
+      );
+    }
+
+    const blob = new Blob([lines.join('\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `buku-harian-${sheet.date}-hal-${sheet.pageNumber}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleUpdateMember = (rowNo: number, updates: Partial<MemberProfile>) => {
+    if (!isAdmin) return;
+    setState((prev) => {
+      const exists = prev.members.some((m) => m.rowNo === rowNo);
+      const nextMembers = exists
+        ? prev.members.map((m) => (m.rowNo === rowNo ? { ...m, ...updates } : m))
+        : [...prev.members, { rowNo, name: '', ...updates }];
+      return { ...prev, members: nextMembers };
+    });
+    scheduleCloudSync({ config: true });
+  };
+
+  const handleUpdateConfig = (id: string, updates: Partial<ItemCodeConfig>) => {
+    if (!isAdmin) return;
+    setState((prev) => ({
+      ...prev,
+      itemConfigs: prev.itemConfigs.map((c) =>
+        c.id === id ? { ...c, ...updates } : c
+      ),
+    }));
+    scheduleCloudSync({ config: true });
+  };
+
+  const handleAddConfig = (code: string, label: string, price: number) => {
+    if (!isAdmin) return;
+    setState((prev) => ({
+      ...prev,
+      itemConfigs: [
+        ...prev.itemConfigs,
+        { id: `code-${code.toLowerCase()}-${Date.now()}`, code, label, price },
+      ],
+    }));
+    scheduleCloudSync({ config: true, immediate: true });
+  };
+
+  const handleRemoveConfig = (id: string) => {
+    if (!isAdmin) return;
+    setState((prev) => ({
+      ...prev,
+      itemConfigs: prev.itemConfigs.filter((c) => c.id !== id),
+    }));
+    scheduleCloudSync({ config: true, immediate: true });
+  };
+
+  const handleDeleteSheet = (sheetId: string) => {
+    if (!isAdmin) return;
+    const remaining = state.sheets.filter((s) => s.id !== sheetId);
+    if (remaining.length === 0) return;
+    const nextActiveId =
+      state.activeSheetId === sheetId ? remaining[0].id : state.activeSheetId;
+
+    setState((prev) => ({
+      ...prev,
+      sheets: prev.sheets.filter((s) => s.id !== sheetId),
+      activeSheetId: nextActiveId,
+    }));
+
+    if (canWriteCloud && firebaseUser && remoteConfig) {
+      dirtySheetIdsRef.current.delete(sheetId);
+      setSyncStatus('syncing');
+      void deleteSheetInCloud(
+        sheetId,
+        firebaseUser.uid,
+        remoteConfig.sheetIndex,
+        nextActiveId
+      )
+        .then(() => {
+          setSyncStatus('synced');
+          setLastSyncedAt(new Date().toISOString());
+        })
+        .catch((err) => {
+          setSyncStatus('error');
+          setSyncError(formatFirestoreErrorMessage(err));
+        });
+    }
+  };
+
+  const handleResetDemo = () => {
+    if (!isAdmin) return;
+    setState(INITIAL_LEDGER_STATE);
+    setConfirmReset(false);
+    setActiveTab('ledger');
+    setRowFilter('all');
+    setSearchQuery('');
+    scheduleCloudSync({
+      sheetId: INITIAL_LEDGER_STATE.activeSheetId,
+      config: true,
+      immediate: true,
+    });
+  };
+
+  // Breakdown by item code for active sheet
+  const codeBreakdown = useMemo(() => {
+    return state.itemConfigs.map((cfg) => {
+      const totalQty = activeSheet.rows.reduce(
+        (sum, r) => sum + (r.quantities[cfg.code] || 0),
+        0
+      );
+      return {
+        ...cfg,
+        totalQty,
+        subtotal: totalQty * cfg.price,
+      };
+    });
+  }, [state.itemConfigs, activeSheet]);
+
+  const grandCodeSubtotal = codeBreakdown.reduce((s, c) => s + c.subtotal, 0);
+
+  // Monthly totals for the active sheet's YYYY-MM month
+  const activeMonthTotals = useMemo(() => {
+    const monthKey = activeSheet.date.slice(0, 7); // YYYY-MM
+    let sheetCount = 0;
+    let totalAdditions = 0;
+    let totalPaid = 0;
+    let totalCash = 0;
+    let totalQris = 0;
+    const qtyByCode: Record<string, number> = {};
+    const salesByCode: Record<string, number> = {};
+    for (const cfg of state.itemConfigs) {
+      qtyByCode[cfg.code] = 0;
+      salesByCode[cfg.code] = 0;
+    }
+
+    for (const sheet of state.sheets) {
+      if (sheet.date.slice(0, 7) !== monthKey) continue;
+      sheetCount += 1;
+      for (const row of sheet.rows) {
+        totalAdditions += calculateRowAdditions(row, state.itemConfigs);
+        totalPaid += row.bayar;
+        if ((row.paymentMethod ?? 'cash') === 'qris') {
+          totalQris += row.bayar;
+        } else {
+          totalCash += row.bayar;
+        }
+        for (const cfg of state.itemConfigs) {
+          const qty = row.quantities[cfg.code] || 0;
+          if (qty > 0) {
+            qtyByCode[cfg.code] += qty;
+            salesByCode[cfg.code] += qty * cfg.price;
+          }
+        }
+      }
+    }
+
+    const parts = monthKey.split('-').map(Number);
+    const bulanList = [
+      'Januari',
+      'Februari',
+      'Maret',
+      'April',
+      'Mei',
+      'Juni',
+      'Juli',
+      'Agustus',
+      'September',
+      'Oktober',
+      'November',
+      'Desember',
+    ];
+    const monthLabel =
+      parts.length === 2 && !parts.some(isNaN)
+        ? `${bulanList[parts[1] - 1] ?? ''} ${parts[0]}`
+        : monthKey;
+
+    return {
+      monthLabel,
+      sheetCount,
+      qtyByCode,
+      salesByCode,
+      totalAdditions,
+      totalPaid,
+      totalCash,
+      totalQris,
+    };
+  }, [state.sheets, state.itemConfigs, activeSheet.date]);
+
+  const nextPageNumber =
+    state.sheets.length > 0
+      ? Math.max(...state.sheets.map((s) => s.pageNumber)) + 1
+      : 1;
+
+  const handleUpdateQrisConfig = (updates: Partial<QrisConfig>) => {
+    if (!isAdmin) return;
+    setState((prev) => ({
+      ...prev,
+      qrisConfig: {
+        ...(prev.qrisConfig ?? DEFAULT_QRIS_CONFIG),
+        ...updates,
+      },
+    }));
+    scheduleCloudSync({ config: true });
+  };
+
+  // Detect whether localStorage backup or pre-sync STORAGE_KEY contains sheets not yet in Firestore
+  const hasLocalOnlySheets = useMemo(() => {
+    if (!remoteConfig) return false;
+    const remoteIds = new Set(remoteConfig.sheetIndex.map((e) => e.id));
+    if (state.sheets.some((s) => !remoteIds.has(s.id))) return true;
+    for (const key of [LOCAL_BACKUP_KEY, STORAGE_KEY]) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as LedgerState;
+        if (
+          Array.isArray(parsed?.sheets) &&
+          parsed.sheets.some((s) => !remoteIds.has(s.id))
+        ) {
+          return true;
+        }
+      } catch {
+        // Ignore parse error
+      }
+    }
+    return false;
+  }, [remoteConfig, state.sheets]);
+
+  const handleFirebaseSignIn = async (email: string, password: string) => {
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleFirebaseRegister = async (email: string, password: string) => {
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      await sendEmailVerification(cred.user);
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleFirebaseResetPassword = async (email: string) => {
+    try {
+      await sendPasswordResetEmail(auth, email);
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleSendVerification = async () => {
+    if (!auth.currentUser) return;
+    try {
+      await sendEmailVerification(auth.currentUser);
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleRefreshUser = async () => {
+    if (!auth.currentUser) return;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    initialCloudMigrationAttemptedRef.current = false;
+    setAuthTick((t) => t + 1);
+    setSyncRetryNonce((n) => n + 1);
+  };
+
+  const handleFirebaseSignOut = async () => {
+    await signOut(auth);
+  };
+
+  const handleRetrySync = async () => {
+    setSyncError(null);
+    initialCloudMigrationAttemptedRef.current = false;
+    syncedRevsRef.current.clear();
+    setSyncRetryNonce((n) => n + 1);
+    if (canWriteCloudRef.current) {
+      await flushCloudWrites();
+    }
+  };
+
+  const handleMigrateLocalToCloud = async (): Promise<{ uploadedSheets: number }> => {
+    if (!firebaseUser) {
+      throw new Error('Silakan masuk dengan akun Firebase terlebih dahulu.');
+    }
+    if (!isEmailVerified || effectiveRole !== 'admin') {
+      throw new Error('Hanya akun admin terverifikasi yang dapat memigrasikan data ke Firestore.');
+    }
+    ensureLocalBackupSaved();
+
+    // Combine current state sheets + backup + preserved STORAGE_KEY sheets so nothing is missed
+    let combinedState: LedgerState = stateRef.current;
+    const map = new Map(combinedState.sheets.map((s) => [s.id, s]));
+    for (const key of [LOCAL_BACKUP_KEY, STORAGE_KEY]) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as LedgerState;
+        if (parsed && Array.isArray(parsed.sheets)) {
+          for (const bs of parsed.sheets) {
+            if (!map.has(bs.id)) {
+              map.set(bs.id, bs);
+            }
+          }
+        }
+      } catch {
+        // Proceed with collected sheets
+      }
+    }
+    combinedState = {
+      ...combinedState,
+      sheets: Array.from(map.values()),
+    };
+
+    setSyncStatus('syncing');
+    const latestRemote = await fetchLedgerConfigOnce();
+    const res = await migrateLedgerToCloud(
+      combinedState,
+      firebaseUser.uid,
+      latestRemote
+    );
+    if (res.uploadedSheets > 0) {
+      const existingIds = new Set(latestRemote?.sheetIndex.map((e) => e.id) ?? []);
+      for (const s of combinedState.sheets) {
+        if (!existingIds.has(s.id)) {
+          syncedRevsRef.current.set(s.id, 1);
+        }
+      }
+    }
+    setSyncStatus('synced');
+    setLastSyncedAt(new Date().toISOString());
+    return { uploadedSheets: res.uploadedSheets };
+  };
+
+  const handleRestoreLocalBackup = () => {
+    for (const key of [LOCAL_BACKUP_KEY, STORAGE_KEY]) {
+      try {
+        const rawBackup = localStorage.getItem(key);
+        if (!rawBackup) continue;
+        const parsed = JSON.parse(rawBackup) as LedgerState;
+        if (parsed && Array.isArray(parsed.sheets) && parsed.sheets.length > 0) {
+          setState((prev) => {
+            const mergedMap = new Map(prev.sheets.map((s) => [s.id, s]));
+            for (const s of parsed.sheets) {
+              mergedMap.set(s.id, s);
+            }
+            return {
+              ...prev,
+              sheets: Array.from(mergedMap.values()).sort((a, b) => {
+                if (b.date !== a.date) return b.date.localeCompare(a.date);
+                return b.pageNumber - a.pageNumber;
+              }),
+            };
+          });
+          for (const s of parsed.sheets) {
+            dirtySheetIdsRef.current.add(s.id);
+          }
+          if (canWriteCloudRef.current) {
+            scheduleCloudSync({ config: true, immediate: true });
+          }
+          return;
+        }
+      } catch {
+        // Ignore parse errors
+      }
+    }
+  };
+
+  const handleShareApp = async () => {
+    const shareUrl = window.location.href;
+    const shareTitle = 'DIAMOND — Buku Harian';
+    const shareText = `Buku Harian Kas (${formatDateIndo(activeSheet.date)} · Hal. ${activeSheet.pageNumber})`;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: shareTitle,
+          text: shareText,
+          url: shareUrl,
+        });
+        setShareFeedback('shared');
+        window.setTimeout(() => setShareFeedback('idle'), 2000);
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+      }
+    }
+
+    let copied = false;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (!copied) {
+      try {
+        const input = document.createElement('input');
+        input.value = shareUrl;
+        input.setAttribute('readonly', '');
+        input.className = 'fixed opacity-0 pointer-events-none';
+        document.body.appendChild(input);
+        input.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(input);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setShareFeedback('copied');
+      window.setTimeout(() => setShareFeedback('idle'), 2200);
+    }
+  };
+
+  const navItems: Array<{
+    id: ActiveTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'ledger', label: 'Lembar Harian', icon: BookOpen },
+    { id: 'payment', label: 'Pembayaran QRIS / Cash', icon: QrCode },
+    { id: 'members', label: 'Daftar Nomor', icon: Users },
+    { id: 'codes', label: 'Kode & Harga', icon: SlidersHorizontal },
+    { id: 'recap', label: 'Rekap & Ekspor', icon: History },
+  ];
+
+  const renderSidebarContent = () => (
+    <div className="flex flex-col h-full">
+      <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src="/assets/aistudio/images_a0da85b8.jpg"
+            alt="Logo Buku Harian"
+            referrerPolicy="no-referrer"
+            className="w-8 h-8 rounded-lg object-cover shrink-0 border border-slate-200"
+          />
+          <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+            Buku Harian
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setIsMobileSidebarOpen(false)}
+          className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
+          aria-label="Tutup menu"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <nav className="p-3 space-y-1 border-b border-slate-200">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setActiveTab(item.id);
+                setIsMobileSidebarOpen(false);
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                active
+                  ? 'bg-teal-50 text-teal-800'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-700' : 'text-slate-400'}`} />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        <div className="flex items-center justify-between px-2 pt-1">
+          <span className="text-xs font-medium text-slate-500">Halaman Tersimpan</span>
+          <button
+            type="button"
+            onClick={() => {
+              setIsNewSheetOpen(true);
+              setIsMobileSidebarOpen(false);
+            }}
+            className="text-xs font-medium text-teal-700 hover:text-teal-800 cursor-pointer"
+          >
+            + Baru
+          </button>
+        </div>
+
+        <div className="space-y-1">
+          {sortedSheets.map((sheet) => {
+            const isSelected = sheet.id === activeSheet.id && activeTab === 'ledger';
+            return (
+              <button
+                key={sheet.id}
+                type="button"
+                onClick={() => {
+                  setState((prev) => ({ ...prev, activeSheetId: sheet.id }));
+                  setActiveTab('ledger');
+                  setIsMobileSidebarOpen(false);
+                  if (canWriteCloudRef.current) {
+                    scheduleCloudSync({ config: true });
+                  }
+                }}
+                className={`w-full text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-white border-slate-200 text-slate-900 shadow-2xs'
+                    : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <div className="text-sm font-medium truncate">
+                  {formatDateIndo(sheet.date)}
+                </div>
+                <div className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                  Hal. {sheet.pageNumber} · {formatShortDate(sheet.date)}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="p-3 border-t border-slate-200 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            void handleShareApp();
+          }}
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+        >
+          {shareFeedback === 'idle' ? (
+            <>
+              <Share2 className="w-3.5 h-3.5 text-teal-700" />
+              Bagikan Aplikasi
+            </>
+          ) : (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+              {shareFeedback === 'copied' ? 'Link Tersalin' : 'Dibagikan'}
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleAdminLogout}
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-700 bg-teal-50/70 hover:bg-teal-100 rounded-lg transition-colors cursor-pointer"
+        >
+          <Lock className="w-3.5 h-3.5" />
+          Kunci Mode Admin
+        </button>
+
+        {confirmReset ? (
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+            <div className="text-xs text-slate-700">
+              Kembalikan ke data contoh awal (Hal. 48)?
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResetDemo}
+                className="flex-1 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded cursor-pointer"
+              >
+                Ya, Reset
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="flex-1 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded cursor-pointer"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmReset(true)}
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Muat Ulang Contoh Awal
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  const effectiveTab: ActiveTab = isAdmin ? activeTab : 'ledger';
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+      {/* Desktop Sidebar (Admin only) */}
+      {isAdmin && (
+        <aside className="no-print hidden lg:block w-64 shrink-0 bg-slate-50 border-r border-slate-200">
+          <div className="sticky top-0 h-screen">{renderSidebarContent()}</div>
+        </aside>
+      )}
+
+      {/* Mobile Sidebar Overlay (Admin only) */}
+      {isAdmin && isMobileSidebarOpen && (
+        <div className="no-print fixed inset-0 z-40 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setIsMobileSidebarOpen(false)}
+          />
+          <aside className="relative z-10 w-64 max-w-[80vw] bg-slate-50 border-r border-slate-200 h-full">
+            {renderSidebarContent()}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar Contract */}
+        <header className="no-print h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-3 min-w-0">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setIsMobileSidebarOpen(true)}
+                className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100"
+                aria-label="Buka navigasi"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            )}
+            <div className="flex items-center gap-2 text-sm min-w-0 truncate">
+              <img
+                src="/assets/aistudio/images_a0da85b8.jpg"
+                alt="Logo Buku Harian"
+                referrerPolicy="no-referrer"
+                className={`${isAdmin ? 'lg:hidden' : ''} w-6 h-6 rounded object-cover shrink-0 border border-slate-200`}
+              />
+              <span className="font-medium text-slate-500 whitespace-nowrap">
+                Buku Harian
+              </span>
+              <span className="text-slate-300">/</span>
+              <span className="font-semibold text-slate-900 truncate">
+                {effectiveTab === 'ledger' &&
+                  `${formatDateIndo(activeSheet.date)} · Hal. ${activeSheet.pageNumber}`}
+                {effectiveTab === 'payment' && 'Pembayaran QRIS / Cash'}
+                {effectiveTab === 'members' && 'Daftar Nomor'}
+                {effectiveTab === 'codes' && 'Kode & Harga'}
+                {effectiveTab === 'recap' && 'Rekap & Ekspor'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsCloudModalOpen(true)}
+              title="Status Sinkronisasi & Login Firebase"
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                syncStatus === 'synced'
+                  ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 hover:bg-emerald-100/80'
+                  : syncStatus === 'syncing' || syncStatus === 'connecting'
+                  ? 'bg-teal-50 border-teal-200 text-teal-800 hover:bg-teal-100'
+                  : syncStatus === 'error' ||
+                    syncStatus === 'unauthorized' ||
+                    syncStatus === 'unverified'
+                  ? 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {syncStatus === 'synced' && (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span className="hidden md:inline">Cloud Tersinkron</span>
+                </>
+              )}
+              {(syncStatus === 'syncing' || syncStatus === 'connecting') && (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 text-teal-700 animate-spin shrink-0" />
+                  <span className="hidden md:inline">
+                    {syncStatus === 'connecting' ? 'Menghubungkan...' : 'Menyinkronkan...'}
+                  </span>
+                </>
+              )}
+              {syncStatus === 'unverified' && (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="hidden md:inline">Verifikasi Email</span>
+                </>
+              )}
+              {syncStatus === 'unauthorized' && (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="hidden md:inline">Izin Terbatas</span>
+                </>
+              )}
+              {syncStatus === 'error' && (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                  <span className="hidden md:inline">Gagal Sinkron</span>
+                </>
+              )}
+              {syncStatus === 'offline' && (
+                <>
+                  <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="hidden sm:inline">Login Cloud</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                void handleShareApp();
+              }}
+              title="Bagikan atau salin tautan aplikasi"
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                shareFeedback !== 'idle'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {shareFeedback === 'idle' ? (
+                <>
+                  <Share2 className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <span className="hidden sm:inline">Bagikan</span>
+                </>
+              ) : (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {shareFeedback === 'copied' ? 'Tersalin' : 'Dibagikan'}
+                  </span>
+                </>
+              )}
+            </button>
+
+            {isAdmin ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleAdminLogout}
+                  title="Keluar dari mode admin (ubah ke mode lihat saja)"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Unlock className="w-3.5 h-3.5 text-teal-700" />
+                  <span className="hidden sm:inline">Mode Admin</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsNewSheetOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Lembar Baru
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={openAdminModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-slate-800 hover:bg-slate-900 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Akses Admin
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="print-full flex-1 p-4 sm:p-6 max-w-[1400px] w-full mx-auto space-y-5">
+          {firebaseUser &&
+            (syncStatus === 'unverified' ||
+              syncStatus === 'unauthorized' ||
+              syncStatus === 'error') && (
+              <div className="no-print px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                  <div>
+                    {syncStatus === 'unverified' && (
+                      <span>
+                        <strong>Email belum terverifikasi:</strong> Verifikasi email Anda agar perubahan dapat disimpan &amp; disinkronkan ke Firestore.
+                      </span>
+                    )}
+                    {syncStatus === 'unauthorized' && (
+                      <span>
+                        <strong>UID belum terdaftar di ledgerAccess:</strong> Salin UID akun Anda lalu daftarkan pada koleksi <code className="font-mono">ledgerAccess</code> agar sinkronisasi aktif.
+                      </span>
+                    )}
+                    {syncStatus === 'error' && (
+                      <span>
+                        <strong>Gangguan Sinkronisasi:</strong> {syncError || 'Gagal terhubung ke Firestore. Data lokal tetap aman.'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsCloudModalOpen(true)}
+                  className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg self-start sm:self-auto whitespace-nowrap cursor-pointer"
+                >
+                  Buka Pengaturan Cloud
+                </button>
+              </div>
+            )}
+
+          {effectiveTab === 'ledger' && (
+            <>
+              {/* Print-only header */}
+              <div className="hidden print:flex items-center justify-between border-b border-slate-300 pb-3 mb-4">
+                <div className="flex items-center gap-3">
+                  <img
+                    src="/assets/aistudio/images_a0da85b8.jpg"
+                    alt="Logo Buku Harian"
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-lg object-cover shrink-0"
+                  />
+                  <div>
+                    <h1 className="text-lg font-bold text-slate-900">Buku Harian</h1>
+                    <div className="text-sm text-slate-600">
+                      Tanggal: {formatDateIndo(activeSheet.date)}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-sm font-mono font-semibold text-slate-700">
+                  Halaman {activeSheet.pageNumber}
+                </div>
+              </div>
+
+              {/* Workspace Toolbar */}
+              <div className="no-print flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {isAdmin ? (
+                    <>
+                      <label className="inline-flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm">
+                        <span className="text-xs font-medium text-slate-500">Tanggal</span>
+                        <input
+                          type="date"
+                          value={activeSheet.date}
+                          onChange={(e) =>
+                            updateActiveSheet((s) => ({ ...s, date: e.target.value }))
+                          }
+                          className="font-mono text-xs sm:text-sm text-center text-slate-900 focus:outline-none bg-transparent"
+                        />
+                      </label>
+
+                      <label className="inline-flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm">
+                        <span className="text-xs font-medium text-slate-500">Hal.</span>
+                        <input
+                          type="number"
+                          min={1}
+                          value={activeSheet.pageNumber}
+                          onChange={(e) =>
+                            updateActiveSheet((s) => ({
+                              ...s,
+                              pageNumber: parseInt(e.target.value, 10) || 1,
+                            }))
+                          }
+                          className="w-12 font-mono text-xs sm:text-sm text-center text-slate-900 tabular-nums focus:outline-none bg-transparent"
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    sortedSheets.length > 1 && (
+                      <label className="inline-flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm">
+                        <span className="text-xs font-medium text-slate-500">Halaman</span>
+                        <select
+                          value={activeSheet.id}
+                          onChange={(e) =>
+                            setState((prev) => ({
+                              ...prev,
+                              activeSheetId: e.target.value,
+                            }))
+                          }
+                          className="font-mono text-xs sm:text-sm text-slate-900 bg-transparent focus:outline-none cursor-pointer"
+                        >
+                          {sortedSheets.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {formatShortDate(s.date)} · Hal. {s.pageNumber}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )
+                  )}
+
+                  <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                    {(
+                      [
+                        { id: 'all', label: 'Semua' },
+                        { id: 'active', label: 'Aktif' },
+                        { id: 'unpaid', label: 'Belum Lunas' },
+                        { id: 'paid', label: 'Lunas' },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setRowFilter(tab.id)}
+                        className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          rowFilter === tab.id
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="relative flex-1 sm:flex-initial">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Cari no, nama, catatan..."
+                      className="px-9 py-1.5 text-sm text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600 w-full sm:w-52"
+                    />
+                  </div>
+
+                  {isAdmin && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleExportCsv(activeSheet)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Download className="w-4 h-4 text-slate-500" />
+                        Ekspor CSV
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => window.print()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Printer className="w-4 h-4 text-slate-500" />
+                        Cetak
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {isAdmin && (
+                <>
+                  {/* 4-column Summary Strip */}
+                  <SummaryStrip rows={activeSheet.rows} itemConfigs={state.itemConfigs} />
+
+                  {/* Live Monthly Total Bar for Active Month */}
+                  <div className="no-print bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs sm:text-sm">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span className="font-semibold text-slate-900">
+                        Total Bulan {activeMonthTotals.monthLabel}
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="text-slate-600 font-mono tabular-nums">
+                        {activeMonthTotals.sheetCount} lembar
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="text-slate-700 font-mono tabular-nums">
+                        Total Masuk:{' '}
+                        <strong className="text-teal-700">
+                          Rp {formatRupiah(activeMonthTotals.totalPaid)}
+                        </strong>{' '}
+                        <span className="text-xs text-slate-500">
+                          (Cash {formatRupiah(activeMonthTotals.totalCash)} · QRIS{' '}
+                          {formatRupiah(activeMonthTotals.totalQris)})
+                        </span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('recap')}
+                      className="text-xs font-medium text-teal-700 hover:underline self-start lg:self-auto whitespace-nowrap cursor-pointer"
+                    >
+                      Lihat Rekap 12 Bulan →
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {/* Main Spreadsheet Ledger Grid */}
+              <LedgerGrid
+                rows={filteredRows}
+                itemConfigs={state.itemConfigs}
+                members={state.members}
+                monthlyTotals={activeMonthTotals}
+                esCreamStock={activeSheet.esCreamStock ?? DEFAULT_ES_CREAM_STOCK}
+                totalEsCreamOut={activeSheet.rows.reduce((sum, r) => {
+                  const sCode =
+                    state.itemConfigs.find((c) => c.code.toUpperCase() === 'S')?.code ??
+                    'S';
+                  return sum + (r.quantities[sCode] || 0);
+                }, 0)}
+                isAdmin={isAdmin}
+                onUpdateEsCreamStock={(stock) =>
+                  updateActiveSheet((s) => ({ ...s, esCreamStock: stock }))
+                }
+                onUpdateRow={handleUpdateRow}
+                onAddRow={handleAddRow}
+              />
+
+              {/* Bottom Breakdown & Page Notes (Admin only) */}
+              {isAdmin && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
+                  <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
+                        <h3 className="text-sm font-semibold text-slate-900">
+                          Rincian Kode Item
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('codes')}
+                          className="no-print text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                        >
+                          Ubah Harga
+                        </button>
+                      </div>
+                      <div className="divide-y divide-slate-100 text-sm">
+                        {codeBreakdown.map((item) => (
+                          <div
+                            key={item.id}
+                            className="py-2 flex items-center justify-between gap-4"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="font-mono font-semibold text-slate-900 w-6">
+                                {item.code}
+                              </span>
+                              <span className="text-slate-600 truncate">
+                                {item.label}
+                              </span>
+                              <span className="text-xs text-slate-400 font-mono tabular-nums">
+                                @{formatRupiah(item.price)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-4 font-mono text-[13px] tabular-nums shrink-0">
+                              <span className="text-slate-500">
+                                {item.totalQty}x
+                              </span>
+                              <span className="font-medium text-slate-900 w-24 text-right">
+                                Rp {formatRupiah(item.subtotal)}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="mt-3 pt-3 border-t border-slate-200 flex items-center justify-between text-sm font-semibold text-slate-900">
+                      <span>Total Tambahan Item</span>
+                      <span className="font-mono tabular-nums">
+                        Rp {formatRupiah(grandCodeSubtotal)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-3">
+                    <div className="text-sm font-semibold text-slate-900 text-center">
+                      Catatan Halaman (Hal. {activeSheet.pageNumber})
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="flex flex-col">
+                        <label
+                          htmlFor="page-service-note"
+                          className="text-xs font-semibold text-slate-700 mb-1.5 text-center"
+                        >
+                          Service
+                        </label>
+                        <textarea
+                          id="page-service-note"
+                          value={activeSheet.serviceNote ?? ''}
+                          onChange={(e) =>
+                            updateActiveSheet((s) => ({
+                              ...s,
+                              serviceNote: e.target.value,
+                            }))
+                          }
+                          placeholder="Catatan service harian..."
+                          className="min-h-[96px] w-full p-2.5 text-sm text-center font-mono text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none resize-y"
+                        />
+                      </div>
+
+                      <div className="flex flex-col">
+                        <label
+                          htmlFor="page-belanja-note"
+                          className="text-xs font-semibold text-slate-700 mb-1.5 text-center"
+                        >
+                          Belanja
+                        </label>
+                        <textarea
+                          id="page-belanja-note"
+                          value={activeSheet.belanjaNote ?? ''}
+                          onChange={(e) =>
+                            updateActiveSheet((s) => ({
+                              ...s,
+                              belanjaNote: e.target.value,
+                            }))
+                          }
+                          placeholder="Catatan belanja harian..."
+                          className="min-h-[96px] w-full p-2.5 text-sm text-center font-mono text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none resize-y"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col flex-1">
+                      <label
+                        htmlFor="page-note"
+                        className="text-xs font-semibold text-slate-700 mb-1.5 text-center"
+                      >
+                        Keterangan
+                      </label>
+                      <textarea
+                        id="page-note"
+                        value={activeSheet.pageNote}
+                        onChange={(e) =>
+                          updateActiveSheet((s) => ({ ...s, pageNote: e.target.value }))
+                        }
+                        placeholder="Tulis catatan tambahan halaman, token, konfirmasi, atau rekap manual..."
+                        className="flex-1 min-h-[76px] w-full p-2.5 text-sm text-center font-mono text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none resize-y"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {isAdmin && effectiveTab === 'payment' && (
+            <PaymentMenuView
+              activeSheet={activeSheet}
+              itemConfigs={state.itemConfigs}
+              members={state.members}
+              qrisConfig={state.qrisConfig ?? DEFAULT_QRIS_CONFIG}
+              onUpdateRow={handleUpdateRow}
+              onUpdateQrisConfig={handleUpdateQrisConfig}
+            />
+          )}
+
+          {isAdmin && effectiveTab === 'members' && (
+            <MembersView
+              members={state.members}
+              activeSheet={activeSheet}
+              itemConfigs={state.itemConfigs}
+              onUpdateMember={handleUpdateMember}
+              onAddMemberRow={handleAddRow}
+            />
+          )}
+
+          {isAdmin && effectiveTab === 'codes' && (
+            <CodeSettingsView
+              itemConfigs={state.itemConfigs}
+              onUpdateConfig={handleUpdateConfig}
+              onAddConfig={handleAddConfig}
+              onRemoveConfig={handleRemoveConfig}
+            />
+          )}
+
+          {isAdmin && effectiveTab === 'recap' && (
+            <RecapHistoryView
+              state={state}
+              onSelectSheet={(id) => {
+                setState((prev) => ({ ...prev, activeSheetId: id }));
+                setActiveTab('ledger');
+              }}
+              onDeleteSheet={handleDeleteSheet}
+              onImportState={(nextState) => {
+                if (!isAdmin) return;
+                setState(nextState);
+                for (const s of nextState.sheets) {
+                  dirtySheetIdsRef.current.add(s.id);
+                }
+                scheduleCloudSync({ config: true, immediate: true });
+              }}
+              onExportCsv={handleExportCsv}
+            />
+          )}
+        </main>
+      </div>
+
+      {isAdmin && isNewSheetOpen && (
+        <NewSheetModal
+          isOpen={isNewSheetOpen}
+          onClose={() => setIsNewSheetOpen(false)}
+          previousSheet={activeSheet}
+          nextPageNumber={nextPageNumber}
+          onCreateSheet={handleCreateSheet}
+        />
+      )}
+
+      {isAdminModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+          onClick={() => setIsAdminModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-white border border-slate-200 rounded-xl shadow-xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-teal-700" />
+                <h2 className="text-base font-semibold text-slate-900">
+                  Akses Admin
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAdminModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+                aria-label="Tutup modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Masukkan kode akses admin untuk mengedit data buku harian dan membuka seluruh menu pengelolaan.
+            </p>
+
+            <form onSubmit={handleAdminLogin} className="space-y-3">
+              <div className="relative">
+                <input
+                  type={showAdminCode ? 'text' : 'password'}
+                  autoFocus
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  value={adminCodeInput}
+                  onChange={(e) => {
+                    setAdminCodeInput(e.target.value);
+                    if (adminCodeError) setAdminCodeError('');
+                  }}
+                  placeholder="Masukkan kode akses admin..."
+                  className="w-full px-9 py-2 text-sm text-center font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAdminCode((prev) => !prev)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label={showAdminCode ? 'Sembunyikan kode' : 'Lihat kode'}
+                >
+                  {showAdminCode ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+
+              {adminCodeError && (
+                <div className="text-xs text-red-600 text-center font-medium">
+                  {adminCodeError}
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsAdminModalOpen(false)}
+                  className="flex-1 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2 text-xs sm:text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+                >
+                  Masuk Admin
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <FirebaseAuthModal
+        isOpen={isCloudModalOpen}
+        onClose={() => setIsCloudModalOpen(false)}
+        user={firebaseUser}
+        accessRecord={accessRecord}
+        effectiveRole={effectiveRole}
+        syncStatus={syncStatus}
+        syncError={syncError}
+        lastSyncedAt={lastSyncedAt}
+        localSheetCount={state.sheets.length}
+        cloudSheetCount={remoteConfig?.sheetIndex.length ?? 0}
+        hasLocalOnlySheets={hasLocalOnlySheets}
+        hasLocalBackup={hasLocalBackup}
+        onSignIn={handleFirebaseSignIn}
+        onRegister={handleFirebaseRegister}
+        onResetPassword={handleFirebaseResetPassword}
+        onSendVerification={handleSendVerification}
+        onRefreshUser={handleRefreshUser}
+        onSignOut={handleFirebaseSignOut}
+        onRetrySync={handleRetrySync}
+        onMigrateLocalToCloud={handleMigrateLocalToCloud}
+        onRestoreLocalBackup={handleRestoreLocalBackup}
+      />
+    </div>
+  );
+}

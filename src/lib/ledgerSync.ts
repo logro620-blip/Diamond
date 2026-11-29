@@ -1,0 +1,661 @@
+import {
+  Timestamp,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+  Unsubscribe,
+} from 'firebase/firestore';
+import {
+  ItemCodeConfig,
+  LedgerRow,
+  LedgerSheet,
+  LedgerState,
+  MemberProfile,
+  QrisConfig,
+} from '../types/ledger';
+import { DEFAULT_ES_CREAM_STOCK, DEFAULT_QRIS_CONFIG } from '../data/initialData';
+import { db, handleFirestoreError, LEDGER_DOC_ID, OperationType } from './firebase';
+
+export type LedgerRole = 'admin' | 'viewer';
+
+export type CloudSyncStatus =
+  | 'offline'
+  | 'connecting'
+  | 'synced'
+  | 'syncing'
+  | 'unauthorized'
+  | 'unverified'
+  | 'error';
+
+export interface LedgerAccessRecord {
+  uid: string;
+  role: LedgerRole;
+  active: boolean;
+  displayName?: string;
+}
+
+export interface SheetIndexEntry {
+  id: string;
+  date: string;
+  pageNumber: number;
+  rev: number;
+}
+
+export interface RemoteLedgerConfig {
+  id: string;
+  itemConfigs: ItemCodeConfig[];
+  members: MemberProfile[];
+  qrisConfig: QrisConfig;
+  activeSheetId: string;
+  sheetIndex: SheetIndexEntry[];
+}
+
+export function sanitizeId(raw: string, fallback: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .slice(0, 128);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+export function sanitizeDateStr(raw: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function sanitizeItemConfigs(configs: ItemCodeConfig[]): ItemCodeConfig[] {
+  return configs.slice(0, 30).map((c, idx) => ({
+    id: sanitizeId(c.id, `code-${idx + 1}`),
+    code: String(c.code || `K${idx + 1}`).trim().slice(0, 12) || `K${idx + 1}`,
+    label: String(c.label || c.code || '').trim().slice(0, 40),
+    price: Math.max(0, Math.round(Number(c.price) || 0)),
+  }));
+}
+
+export function sanitizeMembers(members: MemberProfile[]): MemberProfile[] {
+  return members.slice(0, 300).map((m, idx) => {
+    const clean: MemberProfile = {
+      rowNo: Math.max(1, Math.round(Number(m.rowNo) || idx + 1)),
+      name: String(m.name || '').slice(0, 80),
+    };
+    const trimmedNote = typeof m.note === 'string' ? m.note.slice(0, 120) : '';
+    if (trimmedNote) {
+      clean.note = trimmedNote;
+    }
+    return clean;
+  });
+}
+
+export function sanitizeQrisConfig(qris?: QrisConfig): QrisConfig {
+  const base = qris ?? DEFAULT_QRIS_CONFIG;
+  const clean: QrisConfig = {
+    merchantName: String(base.merchantName || 'DIAMOND').slice(0, 120),
+    nmid: String(base.nmid || '').slice(0, 80),
+  };
+  if (
+    typeof base.qrImageDataUrl === 'string' &&
+    base.qrImageDataUrl.length > 0 &&
+    base.qrImageDataUrl.length <= 350000
+  ) {
+    clean.qrImageDataUrl = base.qrImageDataUrl;
+  }
+  return clean;
+}
+
+export function sanitizeRows(rows: LedgerRow[]): LedgerRow[] {
+  return rows.slice(0, 300).map((r, idx) => {
+    const cleanQuantities: Record<string, number> = {};
+    if (r.quantities && typeof r.quantities === 'object') {
+      for (const [k, v] of Object.entries(r.quantities)) {
+        const q = Math.max(0, Math.round(Number(v) || 0));
+        if (q > 0 && k) {
+          cleanQuantities[k.slice(0, 12)] = q;
+        }
+      }
+    }
+    return {
+      rowNo: Math.max(1, Math.round(Number(r.rowNo) || idx + 1)),
+      quantities: cleanQuantities,
+      saldoAwal: Math.max(0, Math.round(Number(r.saldoAwal) || 0)),
+      bayar: Math.max(0, Math.round(Number(r.bayar) || 0)),
+      paymentMethod: r.paymentMethod === 'qris' ? 'qris' : 'cash',
+      service: String(r.service ?? '').slice(0, 120),
+      belanja: String(r.belanja ?? '').slice(0, 120),
+      catatan: String(r.catatan ?? '').slice(0, 200),
+    };
+  });
+}
+
+export function sanitizeSheetPayload(
+  sheet: LedgerSheet,
+  uid: string,
+  rev: number,
+  isNew: boolean
+) {
+  const id = sanitizeId(sheet.id, `sheet-${Date.now()}`);
+  const payload: Record<string, unknown> = {
+    id,
+    ledgerId: LEDGER_DOC_ID,
+    date: sanitizeDateStr(sheet.date),
+    pageNumber: Math.max(1, Math.min(100000, Math.round(Number(sheet.pageNumber) || 1))),
+    esCreamStock: Math.max(
+      0,
+      Math.min(1000000, Math.round(Number(sheet.esCreamStock ?? DEFAULT_ES_CREAM_STOCK)))
+    ),
+    rows: sanitizeRows(sheet.rows ?? []),
+    serviceNote: String(sheet.serviceNote ?? '').slice(0, 2000),
+    belanjaNote: String(sheet.belanjaNote ?? '').slice(0, 2000),
+    pageNote: String(sheet.pageNote ?? '').slice(0, 2000),
+    rev: Math.max(1, Math.round(rev)),
+    updatedAt: serverTimestamp(),
+    updatedBy: uid,
+  };
+  if (isNew) {
+    payload.createdAt = serverTimestamp();
+  }
+  return payload;
+}
+
+function normalizeRemoteSheet(data: Record<string, unknown>, docId: string): LedgerSheet & { rev: number } {
+  const updatedAtRaw = data.updatedAt;
+  let updatedAtIso = new Date().toISOString();
+  if (updatedAtRaw instanceof Timestamp) {
+    updatedAtIso = updatedAtRaw.toDate().toISOString();
+  } else if (typeof updatedAtRaw === 'string') {
+    updatedAtIso = updatedAtRaw;
+  }
+
+  return {
+    id: sanitizeId(String(data.id ?? docId), docId),
+    date: sanitizeDateStr(String(data.date ?? '')),
+    pageNumber: Math.max(1, Math.round(Number(data.pageNumber) || 1)),
+    esCreamStock: Math.max(
+      0,
+      Math.round(Number(data.esCreamStock ?? DEFAULT_ES_CREAM_STOCK))
+    ),
+    rows: Array.isArray(data.rows) ? sanitizeRows(data.rows as LedgerRow[]) : [],
+    serviceNote: typeof data.serviceNote === 'string' ? data.serviceNote : '',
+    belanjaNote: typeof data.belanjaNote === 'string' ? data.belanjaNote : '',
+    pageNote: typeof data.pageNote === 'string' ? data.pageNote : '',
+    updatedAt: updatedAtIso,
+    rev: Math.max(1, Math.round(Number(data.rev) || 1)),
+  };
+}
+
+export function subscribeAccessRecord(
+  uid: string,
+  onData: (record: LedgerAccessRecord | null) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = `ledgerAccess/${uid}`;
+  const ref = doc(db, 'ledgerAccess', uid);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const raw = snap.data() as Record<string, unknown>;
+      const role: LedgerRole | null =
+        raw.role === 'admin' || raw.isAdmin === true || raw.admin === true
+          ? 'admin'
+          : raw.role === 'viewer'
+          ? 'viewer'
+          : null;
+      if (!role) {
+        onData(null);
+        return;
+      }
+      const active = raw.active !== false;
+      onData({
+        uid: String(raw.uid ?? uid),
+        role,
+        active,
+        displayName: typeof raw.displayName === 'string' ? raw.displayName : undefined,
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (structuredErr) {
+        onError(structuredErr instanceof Error ? structuredErr : new Error(String(structuredErr)));
+      }
+    }
+  );
+}
+
+export function subscribeLedgerConfig(
+  onData: (config: RemoteLedgerConfig | null) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = `ledgers/${LEDGER_DOC_ID}`;
+  const ref = doc(db, 'ledgers', LEDGER_DOC_ID);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.metadata.hasPendingWrites) {
+        return;
+      }
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const raw = snap.data() as Record<string, unknown>;
+      const rawIndex = Array.isArray(raw.sheetIndex) ? raw.sheetIndex : [];
+      const sheetIndex: SheetIndexEntry[] = rawIndex
+        .map((item) => {
+          const obj = item as Record<string, unknown>;
+          return {
+            id: sanitizeId(String(obj.id ?? ''), ''),
+            date: sanitizeDateStr(String(obj.date ?? '')),
+            pageNumber: Math.max(1, Math.round(Number(obj.pageNumber) || 1)),
+            rev: Math.max(1, Math.round(Number(obj.rev) || 1)),
+          };
+        })
+        .filter((e) => e.id.length > 0);
+
+      onData({
+        id: String(raw.id ?? LEDGER_DOC_ID),
+        itemConfigs: Array.isArray(raw.itemConfigs)
+          ? sanitizeItemConfigs(raw.itemConfigs as ItemCodeConfig[])
+          : [],
+        members: Array.isArray(raw.members)
+          ? sanitizeMembers(raw.members as MemberProfile[])
+          : [],
+        qrisConfig: sanitizeQrisConfig(raw.qrisConfig as QrisConfig | undefined),
+        activeSheetId: sanitizeId(String(raw.activeSheetId ?? ''), sheetIndex[0]?.id ?? ''),
+        sheetIndex,
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (structuredErr) {
+        onError(structuredErr instanceof Error ? structuredErr : new Error(String(structuredErr)));
+      }
+    }
+  );
+}
+
+export function subscribeSheet(
+  sheetId: string,
+  onData: (sheet: (LedgerSheet & { rev: number }) | null) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const safeId = sanitizeId(sheetId, '');
+  const path = `ledgers/${LEDGER_DOC_ID}/sheets/${safeId}`;
+  const ref = doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', safeId);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.metadata.hasPendingWrites) {
+        return;
+      }
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(normalizeRemoteSheet(snap.data() as Record<string, unknown>, snap.id));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (structuredErr) {
+        onError(structuredErr instanceof Error ? structuredErr : new Error(String(structuredErr)));
+      }
+    }
+  );
+}
+
+export async function fetchSheetOnce(
+  sheetId: string
+): Promise<(LedgerSheet & { rev: number }) | null> {
+  const safeId = sanitizeId(sheetId, '');
+  if (!safeId) return null;
+  const path = `ledgers/${LEDGER_DOC_ID}/sheets/${safeId}`;
+  try {
+    const snap = await getDoc(doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', safeId));
+    if (!snap.exists()) return null;
+    return normalizeRemoteSheet(snap.data() as Record<string, unknown>, snap.id);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchLedgerConfigOnce(): Promise<RemoteLedgerConfig | null> {
+  const path = `ledgers/${LEDGER_DOC_ID}`;
+  try {
+    const snap = await getDoc(doc(db, 'ledgers', LEDGER_DOC_ID));
+    if (!snap.exists()) return null;
+    const raw = snap.data() as Record<string, unknown>;
+    const rawIndex = Array.isArray(raw.sheetIndex) ? raw.sheetIndex : [];
+    return {
+      id: String(raw.id ?? LEDGER_DOC_ID),
+      itemConfigs: Array.isArray(raw.itemConfigs)
+        ? sanitizeItemConfigs(raw.itemConfigs as ItemCodeConfig[])
+        : [],
+      members: Array.isArray(raw.members)
+        ? sanitizeMembers(raw.members as MemberProfile[])
+        : [],
+      qrisConfig: sanitizeQrisConfig(raw.qrisConfig as QrisConfig | undefined),
+      activeSheetId: sanitizeId(String(raw.activeSheetId ?? ''), ''),
+      sheetIndex: rawIndex
+        .map((item) => {
+          const obj = item as Record<string, unknown>;
+          return {
+            id: sanitizeId(String(obj.id ?? ''), ''),
+            date: sanitizeDateStr(String(obj.date ?? '')),
+            pageNumber: Math.max(1, Math.round(Number(obj.pageNumber) || 1)),
+            rev: Math.max(1, Math.round(Number(obj.rev) || 1)),
+          };
+        })
+        .filter((e) => e.id.length > 0),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function migrateLedgerToCloud(
+  localState: LedgerState,
+  uid: string,
+  existingRemote: RemoteLedgerConfig | null
+): Promise<{ uploadedSheets: number; mergedConfig: boolean }> {
+  const ledgerPath = `ledgers/${LEDGER_DOC_ID}`;
+  const cleanSheets = localState.sheets.slice(0, 1500).map((s) => ({
+    ...s,
+    id: sanitizeId(s.id, `sheet-${Date.now()}`),
+  }));
+
+  if (!existingRemote) {
+    const batch = writeBatch(db);
+    const ledgerRef = doc(db, 'ledgers', LEDGER_DOC_ID);
+    const sheetIndex: SheetIndexEntry[] = cleanSheets.map((s) => ({
+      id: s.id,
+      date: sanitizeDateStr(s.date),
+      pageNumber: Math.max(1, Math.round(Number(s.pageNumber) || 1)),
+      rev: 1,
+    }));
+    const activeId = sanitizeId(
+      localState.activeSheetId,
+      sheetIndex[0]?.id ?? 'sheet-initial'
+    );
+
+    batch.set(ledgerRef, {
+      id: LEDGER_DOC_ID,
+      itemConfigs: sanitizeItemConfigs(localState.itemConfigs),
+      members: sanitizeMembers(localState.members),
+      qrisConfig: sanitizeQrisConfig(localState.qrisConfig),
+      activeSheetId: activeId,
+      sheetIndex,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+
+    for (const s of cleanSheets.slice(0, 400)) {
+      const sheetRef = doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', s.id);
+      batch.set(sheetRef, sanitizeSheetPayload(s, uid, 1, true));
+    }
+
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, ledgerPath);
+    }
+
+    // Upload any remaining sheets beyond initial 400 batch limit
+    if (cleanSheets.length > 400) {
+      for (let i = 400; i < cleanSheets.length; i += 400) {
+        const chunk = cleanSheets.slice(i, i + 400);
+        const extraBatch = writeBatch(db);
+        for (const s of chunk) {
+          extraBatch.set(
+            doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', s.id),
+            sanitizeSheetPayload(s, uid, 1, true)
+          );
+        }
+        try {
+          await extraBatch.commit();
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `${ledgerPath}/sheets`);
+        }
+      }
+    }
+
+    return { uploadedSheets: cleanSheets.length, mergedConfig: true };
+  }
+
+  // Remote exists: upload only local sheets whose IDs do not exist remotely yet
+  const remoteIds = new Set(existingRemote.sheetIndex.map((e) => e.id));
+  const missingLocalSheets = cleanSheets.filter((s) => !remoteIds.has(s.id));
+
+  if (missingLocalSheets.length === 0) {
+    return { uploadedSheets: 0, mergedConfig: false };
+  }
+
+  const nextIndex: SheetIndexEntry[] = [
+    ...existingRemote.sheetIndex,
+    ...missingLocalSheets.map((s) => ({
+      id: s.id,
+      date: sanitizeDateStr(s.date),
+      pageNumber: Math.max(1, Math.round(Number(s.pageNumber) || 1)),
+      rev: 1,
+    })),
+  ].slice(0, 1500);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'ledgers', LEDGER_DOC_ID), {
+    sheetIndex: nextIndex,
+    updatedAt: serverTimestamp(),
+    updatedBy: uid,
+  });
+
+  for (const s of missingLocalSheets.slice(0, 400)) {
+    batch.set(
+      doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', s.id),
+      sanitizeSheetPayload(s, uid, 1, true)
+    );
+  }
+
+  try {
+    await batch.commit();
+    return { uploadedSheets: missingLocalSheets.length, mergedConfig: false };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, ledgerPath);
+  }
+}
+
+export async function saveConfigToCloud(
+  params: {
+    itemConfigs: ItemCodeConfig[];
+    members: MemberProfile[];
+    qrisConfig?: QrisConfig;
+    activeSheetId: string;
+    sheetIndex: SheetIndexEntry[];
+  },
+  uid: string
+): Promise<void> {
+  const path = `ledgers/${LEDGER_DOC_ID}`;
+  try {
+    await updateDoc(doc(db, 'ledgers', LEDGER_DOC_ID), {
+      itemConfigs: sanitizeItemConfigs(params.itemConfigs),
+      members: sanitizeMembers(params.members),
+      qrisConfig: sanitizeQrisConfig(params.qrisConfig),
+      activeSheetId: sanitizeId(params.activeSheetId, params.sheetIndex[0]?.id ?? 'sheet-initial'),
+      sheetIndex: params.sheetIndex.slice(0, 1500),
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveSheetToCloud(
+  sheet: LedgerSheet,
+  uid: string,
+  currentIndex: SheetIndexEntry[],
+  activeSheetId?: string
+): Promise<SheetIndexEntry[]> {
+  const safeId = sanitizeId(sheet.id, `sheet-${Date.now()}`);
+  const sheetPath = `ledgers/${LEDGER_DOC_ID}/sheets/${safeId}`;
+  const existingEntry = currentIndex.find((e) => e.id === safeId);
+  const nextRev = (existingEntry?.rev ?? 0) + 1;
+  const isNew = !existingEntry;
+
+  const updatedEntry: SheetIndexEntry = {
+    id: safeId,
+    date: sanitizeDateStr(sheet.date),
+    pageNumber: Math.max(1, Math.min(100000, Math.round(Number(sheet.pageNumber) || 1))),
+    rev: nextRev,
+  };
+
+  const nextIndex = isNew
+    ? [updatedEntry, ...currentIndex].slice(0, 1500)
+    : currentIndex.map((e) => (e.id === safeId ? updatedEntry : e));
+
+  const batch = writeBatch(db);
+  const sheetRef = doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', safeId);
+  const ledgerRef = doc(db, 'ledgers', LEDGER_DOC_ID);
+
+  if (isNew) {
+    batch.set(sheetRef, sanitizeSheetPayload({ ...sheet, id: safeId }, uid, nextRev, true));
+  } else {
+    const payload = sanitizeSheetPayload({ ...sheet, id: safeId }, uid, nextRev, false);
+    delete payload.id;
+    delete payload.ledgerId;
+    batch.update(sheetRef, payload);
+  }
+
+  const ledgerUpdate: Record<string, unknown> = {
+    sheetIndex: nextIndex,
+    updatedAt: serverTimestamp(),
+    updatedBy: uid,
+  };
+  if (activeSheetId) {
+    ledgerUpdate.activeSheetId = sanitizeId(activeSheetId, safeId);
+  }
+  batch.update(ledgerRef, ledgerUpdate);
+
+  try {
+    await batch.commit();
+    return nextIndex;
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, sheetPath);
+  }
+}
+
+export async function deleteSheetInCloud(
+  sheetId: string,
+  uid: string,
+  currentIndex: SheetIndexEntry[],
+  nextActiveSheetId: string
+): Promise<SheetIndexEntry[]> {
+  const safeId = sanitizeId(sheetId, '');
+  if (!safeId) return currentIndex;
+  const path = `ledgers/${LEDGER_DOC_ID}/sheets/${safeId}`;
+  const nextIndex = currentIndex.filter((e) => e.id !== safeId);
+
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', safeId));
+  batch.update(doc(db, 'ledgers', LEDGER_DOC_ID), {
+    sheetIndex: nextIndex,
+    activeSheetId: sanitizeId(nextActiveSheetId, nextIndex[0]?.id ?? 'sheet-initial'),
+    updatedAt: serverTimestamp(),
+    updatedBy: uid,
+  });
+
+  try {
+    await batch.commit();
+    return nextIndex;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchLedgerAccessByUid(
+  targetUid: string
+): Promise<LedgerAccessRecord | null> {
+  const safeUid = sanitizeId(targetUid, '');
+  if (!safeUid) return null;
+  const path = `ledgerAccess/${safeUid}`;
+  try {
+    const snap = await getDoc(doc(db, 'ledgerAccess', safeUid));
+    if (!snap.exists()) return null;
+    const raw = snap.data() as Record<string, unknown>;
+    const role: LedgerRole =
+      raw.role === 'admin' || raw.isAdmin === true || raw.admin === true
+        ? 'admin'
+        : 'viewer';
+    return {
+      uid: safeUid,
+      role,
+      active: raw.active !== false,
+      displayName: typeof raw.displayName === 'string' ? raw.displayName : undefined,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function upsertLedgerAccess(
+  params: {
+    targetUid: string;
+    role: LedgerRole;
+    active: boolean;
+    displayName?: string;
+  },
+  actorUid: string
+): Promise<void> {
+  const safeTarget = sanitizeId(params.targetUid, '');
+  if (!safeTarget) throw new Error('UID tidak valid.');
+  const path = `ledgerAccess/${safeTarget}`;
+  const ref = doc(db, 'ledgerAccess', safeTarget);
+
+  try {
+    const existingSnap = await getDoc(ref);
+    const payload: Record<string, unknown> = {
+      role: params.role,
+      active: Boolean(params.active),
+      updatedAt: serverTimestamp(),
+      updatedBy: actorUid,
+    };
+    const trimmedName = (params.displayName ?? '').trim().slice(0, 80);
+    if (trimmedName) {
+      payload.displayName = trimmedName;
+    }
+
+    if (existingSnap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        uid: safeTarget,
+        ...payload,
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteLedgerAccessByUid(targetUid: string): Promise<void> {
+  const safeTarget = sanitizeId(targetUid, '');
+  if (!safeTarget) return;
+  const path = `ledgerAccess/${safeTarget}`;
+  try {
+    await deleteDoc(doc(db, 'ledgerAccess', safeTarget));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

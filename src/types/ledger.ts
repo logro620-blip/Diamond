@@ -1,0 +1,54 @@
+export type PaymentMethod = 'cash' | 'qris';
+
+export interface ItemCodeConfig {
+  id: string;
+  code: string;
+  label: string;
+  price: number;
+}
+
+export interface MemberProfile {
+  rowNo: number;
+  name: string;
+  note?: string;
+}
+
+export interface LedgerRow {
+  rowNo: number;
+  quantities: Record<string, number>;
+  saldoAwal: number;
+  bayar: number;
+  paymentMethod?: PaymentMethod;
+  service?: string;
+  belanja?: string;
+  catatan: string;
+}
+
+export interface LedgerSheet {
+  id: string;
+  date: string; // YYYY-MM-DD
+  pageNumber: number;
+  rows: LedgerRow[];
+  esCreamStock?: number;
+  serviceNote?: string;
+  belanjaNote?: string;
+  pageNote: string;
+  updatedAt: string;
+}
+
+export interface QrisConfig {
+  merchantName: string;
+  nmid: string;
+  qrImageDataUrl?: string;
+}
+
+export interface LedgerState {
+  itemConfigs: ItemCodeConfig[];
+  members: MemberProfile[];
+  sheets: LedgerSheet[];
+  activeSheetId: string;
+  qrisConfig?: QrisConfig;
+}
+
+export type ActiveTab = 'ledger' | 'payment' | 'members' | 'codes' | 'recap';
+export type RowFilter = 'all' | 'active' | 'paid' | 'unpaid';

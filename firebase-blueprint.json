@@ -1,0 +1,215 @@
+{
+  "entities": {
+    "LedgerAccess": {
+      "title": "LedgerAccess",
+      "description": "Authorized user access record keyed by Firebase Auth UID for reading or administering the DIAMOND Buku Harian ledger.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Access role assigned to this user.",
+          "enum": ["admin", "viewer"]
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this user currently has active access."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional friendly name for identifying the user.",
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when access was last modified."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin who created or updated this access record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["uid", "role", "active", "updatedAt", "updatedBy"]
+    },
+    "LedgerConfig": {
+      "title": "LedgerConfig",
+      "description": "Shared store settings, item code prices (S T M J I C SDK), member directory, QRIS configuration, and sheet index metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Ledger identifier matching the document ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemConfigs": {
+          "type": "array",
+          "description": "Configured item codes, labels, and unit prices (max 30 entries)."
+        },
+        "members": {
+          "type": "array",
+          "description": "Configured member row profiles (max 300 entries)."
+        },
+        "qrisConfig": {
+          "type": "object",
+          "description": "Store QRIS merchant name, NMID, and optional image data URL."
+        },
+        "activeSheetId": {
+          "type": "string",
+          "description": "Identifier of the default or latest active ledger sheet.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sheetIndex": {
+          "type": "array",
+          "description": "Index of sheet IDs, dates, page numbers, and revision numbers (max 1500 entries)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the ledger config was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the ledger config was last updated."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin who last modified this ledger config.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "itemConfigs",
+        "members",
+        "qrisConfig",
+        "activeSheetId",
+        "sheetIndex",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "LedgerSheet": {
+      "title": "LedgerSheet",
+      "description": "Daily ledger sheet containing STMJIC+SDK quantities, stock, balances, payments, expenses, and notes.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique sheet identifier matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ledgerId": {
+          "type": "string",
+          "description": "Parent ledger document identifier.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Calendar date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "pageNumber": {
+          "type": "number",
+          "description": "Sequential ledger page number (1 to 100000)."
+        },
+        "esCreamStock": {
+          "type": "number",
+          "description": "Opening ice cream stock count for this sheet."
+        },
+        "rows": {
+          "type": "array",
+          "description": "Ledger rows for customers/numbers (max 300 rows)."
+        },
+        "serviceNote": {
+          "type": "string",
+          "description": "Daily service expense note.",
+          "maxLength": 2000
+        },
+        "belanjaNote": {
+          "type": "string",
+          "description": "Daily belanja expense note.",
+          "maxLength": 2000
+        },
+        "pageNote": {
+          "type": "string",
+          "description": "General page note / summary.",
+          "maxLength": 2000
+        },
+        "rev": {
+          "type": "number",
+          "description": "Monotonically increasing integer revision counter."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when this sheet was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this sheet was last modified."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin who last modified this sheet.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "ledgerId",
+        "date",
+        "pageNumber",
+        "esCreamStock",
+        "rows",
+        "serviceNote",
+        "belanjaNote",
+        "pageNote",
+        "rev",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    }
+  },
+  "firestore": {
+    "/ledgerAccess/{uid}": {
+      "schema": { "$ref": "#/entities/LedgerAccess" },
+      "description": "Access control list keyed by Firebase Authentication UID."
+    },
+    "/ledgers/{ledgerId}": {
+      "schema": { "$ref": "#/entities/LedgerConfig" },
+      "description": "Shared ledger configuration, item codes, members, QRIS settings, and sheet index."
+    },
+    "/ledgers/{ledgerId}/sheets/{sheetId}": {
+      "schema": { "$ref": "#/entities/LedgerSheet" },
+      "description": "Daily ledger sheet subcollection storing rows, stock, payments, expenses, and notes."
+    }
+  }
+}
