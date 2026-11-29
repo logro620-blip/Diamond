@@ -243,7 +243,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-center">
         <div className="p-4 sm:p-5">
           <div className="text-xs font-medium text-slate-500">Pembayaran Cash (Tunai)</div>
-          <div className="mt-1.5 text-xl font-semibold text-slate-900 font-mono tabular-nums">
+          <div className="mt-1.5 text-xl font-semibold text-blue-700 font-mono tabular-nums">
             Rp {formatRupiah(paymentSummary.cashTotal)}
           </div>
           <div className="mt-1 text-xs text-slate-500 tabular-nums">
@@ -253,7 +253,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
 
         <div className="p-4 sm:p-5">
           <div className="text-xs font-medium text-slate-500">Pembayaran QRIS</div>
-          <div className="mt-1.5 text-xl font-semibold text-teal-700 font-mono tabular-nums">
+          <div className="mt-1.5 text-xl font-semibold text-red-600 font-mono tabular-nums">
             Rp {formatRupiah(paymentSummary.qrisTotal)}
           </div>
           <div className="mt-1 text-xs text-slate-500 tabular-nums">
@@ -311,8 +311,8 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
             </div>
 
             {feedback && (
-              <div className="flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg">
-                <Check className="w-4 h-4 shrink-0 text-emerald-700" />
+              <div className="flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm text-blue-800 bg-blue-50 border border-blue-200 rounded-lg">
+                <Check className="w-4 h-4 shrink-0 text-blue-700" />
                 <span>{feedback}</span>
               </div>
             )}
@@ -329,7 +329,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                 id="pay-row-select"
                 value={selectedRowNo}
                 onChange={(e) => handleSelectRow(Number(e.target.value))}
-                className="w-full px-3 py-2 text-sm text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600 font-mono"
+                className="w-full px-3 py-2 text-sm text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 font-mono"
               >
                 {activeSheet.rows.map((r) => {
                   const name = memberMap.get(r.rowNo)?.name;
@@ -365,13 +365,13 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
               </div>
               <div>
                 <div className="text-slate-500">Sudah Dibayar</div>
-                <div className="mt-0.5 font-mono font-semibold text-teal-700 tabular-nums text-sm">
+                <div className="mt-0.5 font-mono font-semibold text-blue-700 tabular-nums text-sm">
                   Rp {formatRupiah(selectedPaid)}
                 </div>
               </div>
               <div>
                 <div className="text-slate-500">Sisa Tagihan</div>
-                <div className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums text-sm">
+                <div className="mt-0.5 font-mono font-semibold text-red-600 tabular-nums text-sm">
                   Rp {formatRupiah(selectedRemaining)}
                 </div>
               </div>
@@ -388,7 +388,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                   onClick={() => setMethod('cash')}
                   className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border text-sm font-medium transition-colors cursor-pointer ${
                     method === 'cash'
-                      ? 'bg-teal-50 border-teal-600 text-teal-800'
+                      ? 'bg-blue-50 border-blue-600 text-blue-800'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                   }`}
                 >
@@ -400,7 +400,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                   onClick={() => setMethod('qris')}
                   className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border text-sm font-medium transition-colors cursor-pointer ${
                     method === 'qris'
-                      ? 'bg-teal-50 border-teal-600 text-teal-800'
+                      ? 'bg-red-50 border-red-600 text-red-700'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                   }`}
                 >
@@ -423,7 +423,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setAmountInput(formatRupiah(selectedRemaining))}
-                    className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                    className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
                   >
                     Isi Sisa (Rp {formatRupiah(selectedRemaining)})
                   </button>
@@ -436,7 +436,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                 value={amountInput}
                 onChange={(e) => setAmountInput(formatNominalInput(e.target.value).formatted)}
                 placeholder="Contoh: 150.000 atau 150rb"
-                className="w-full px-3 py-2 text-base text-center font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-base text-center font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
               />
               <div className="flex flex-wrap gap-2 mt-2">
                 {[20000, 50000, 100000, 150000, 200000].map((preset) => (
@@ -471,7 +471,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                       setCashTenderedInput(formatNominalInput(e.target.value).formatted)
                     }
                     placeholder="Mis. 200.000"
-                    className="w-full px-3 py-2 text-sm text-center font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                    className="w-full px-3 py-2 text-sm text-center font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                   />
                 </div>
                 <div className="flex flex-col justify-end">
@@ -507,7 +507,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                 value={noteInput}
                 onChange={(e) => setNoteInput(e.target.value)}
                 placeholder="Mis. Lunas via QRIS BCA / Tunai titipan"
-                className="w-full px-3 py-2 text-sm text-center border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm text-center border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
               />
             </div>
           </div>
@@ -516,7 +516,11 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
             <button
               type="submit"
               disabled={parsedAmount <= 0}
-              className="w-full py-2.5 px-4 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:bg-slate-200 disabled:text-slate-400 rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed"
+              className={`w-full py-2.5 px-4 text-sm font-medium text-white disabled:bg-slate-200 disabled:text-slate-400 rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                method === 'qris'
+                  ? 'bg-red-600 hover:bg-red-700'
+                  : 'bg-blue-700 hover:bg-blue-800'
+              }`}
             >
               {method === 'qris'
                 ? `Konfirmasi Pembayaran QRIS${
@@ -588,7 +592,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
 
               <div className="w-full pt-2 border-t border-slate-200">
                 <div className="text-xs text-slate-500">Nominal Tagihan</div>
-                <div className="text-lg font-mono font-semibold text-teal-700 tabular-nums">
+                <div className="text-lg font-mono font-semibold text-red-600 tabular-nums">
                   Rp {formatRupiah(parsedAmount > 0 ? parsedAmount : selectedRemaining)}
                 </div>
               </div>
@@ -608,14 +612,14 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                   onUpdateQrisConfig({ merchantName: e.target.value })
                 }
                 placeholder="Nama Toko / Merchant"
-                className="px-3 py-1.5 text-xs text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                className="px-3 py-1.5 text-xs text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
               />
               <input
                 type="text"
                 value={qrisConfig.nmid}
                 onChange={(e) => onUpdateQrisConfig({ nmid: e.target.value })}
                 placeholder="NMID (Opsional)"
-                className="px-3 py-1.5 text-xs text-center font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+                className="px-3 py-1.5 text-xs text-center font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
               />
             </div>
 
@@ -687,7 +691,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                   const memberName = memberMap.get(row.rowNo)?.name;
                   return (
                     <tr key={row.rowNo} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-2.5 px-4 text-center font-mono text-xs font-semibold text-slate-600 tabular-nums border-r border-slate-200">
+                      <td className="py-2.5 px-4 text-center font-mono text-sm font-bold text-slate-900 tabular-nums border-r border-slate-200">
                         #{row.rowNo}
                       </td>
                       <td className="py-2.5 px-4 text-center text-slate-700 border-r border-slate-200">
@@ -701,16 +705,18 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                       <td className="py-2.5 px-4 text-center font-mono text-[13px] tabular-nums text-slate-700 border-r border-slate-200">
                         {formatRupiah(total)}
                       </td>
-                      <td className="py-2.5 px-4 text-center font-mono text-[13px] tabular-nums font-semibold text-teal-700 border-r border-slate-200">
+                      <td className="py-2.5 px-4 text-center font-mono text-[13px] tabular-nums font-semibold text-blue-700 border-r border-slate-200">
                         {formatRupiah(row.bayar)}
                       </td>
                       <td className="py-2.5 px-4 text-center font-mono text-[13px] tabular-nums border-r border-slate-200">
                         {remaining === 0 ? (
-                          <span className="font-sans text-xs font-semibold text-emerald-700">
+                          <span className="font-sans text-xs font-semibold text-blue-700">
                             Lunas
                           </span>
                         ) : (
-                          formatRupiah(remaining)
+                          <span className="text-red-600 font-medium">
+                            {formatRupiah(remaining)}
+                          </span>
                         )}
                       </td>
                       <td className="py-2 px-4 text-center">
@@ -725,7 +731,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                             }
                             className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
                               rowMethod === 'cash'
-                                ? 'bg-white text-slate-900 shadow-2xs'
+                                ? 'bg-white text-blue-700 shadow-2xs'
                                 : 'text-slate-500 hover:text-slate-900'
                             }`}
                           >
@@ -741,7 +747,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
                             }
                             className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
                               rowMethod === 'qris'
-                                ? 'bg-white text-teal-700 shadow-2xs'
+                                ? 'bg-white text-red-600 shadow-2xs'
                                 : 'text-slate-500 hover:text-slate-900'
                             }`}
                           >

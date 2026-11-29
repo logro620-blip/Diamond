@@ -61,7 +61,11 @@ const ChartTooltip: React.FC<CustomTooltipProps> = ({ active, payload, metric })
           · {datum.sheetCount} lembar
         </span>
       </div>
-      <div className="font-mono tabular-nums text-teal-700 font-semibold">
+      <div
+        className={`font-mono tabular-nums font-semibold ${
+          metric === 'sales' ? 'text-blue-700' : 'text-red-600'
+        }`}
+      >
         {metric === 'sales'
           ? `Rp ${formatRupiah(datum.totalSales)}`
           : `${datum.totalQty} unit`}
@@ -141,7 +145,7 @@ export const MonthlySalesChart: React.FC<MonthlySalesChartProps> = ({
               />
               <Bar
                 dataKey={dataKey}
-                fill="#0F766E"
+                fill={metric === 'sales' ? '#1D4ED8' : '#DC2626'}
                 radius={[4, 4, 0, 0]}
                 maxBarSize={42}
               />

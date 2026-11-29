@@ -47,7 +47,7 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({ rows, itemConfigs })
   }
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-center">
+    <div className="bg-white border border-slate-200 border-t-2 border-t-blue-700 rounded-xl grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-center">
       <div className="p-4 sm:p-5">
         <div className="text-xs font-medium text-slate-500">Sisa</div>
         <div className="mt-1.5 text-xl font-semibold text-slate-900 font-mono tabular-nums">
@@ -60,7 +60,7 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({ rows, itemConfigs })
 
       <div className="p-4 sm:p-5">
         <div className="text-xs font-medium text-slate-500">Tambahan Item (S–C)</div>
-        <div className="mt-1.5 text-xl font-semibold text-slate-900 font-mono tabular-nums">
+        <div className="mt-1.5 text-xl font-semibold text-blue-700 font-mono tabular-nums">
           Rp {formatRupiah(totalAdditions)}
         </div>
         <div className="mt-1 text-xs text-slate-500 tabular-nums">
@@ -81,10 +81,10 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({ rows, itemConfigs })
       <div className="p-4 sm:p-5">
         <div className="text-xs font-medium text-slate-500">Total Bayar & Sisa Akhir</div>
         <div className="mt-1.5 flex items-baseline justify-center gap-2">
-          <span className="text-xl font-semibold text-teal-700 font-mono tabular-nums">
+          <span className="text-xl font-semibold text-blue-700 font-mono tabular-nums">
             Rp {formatRupiah(totalPaid)}
           </span>
-          <span className="text-xs text-slate-500 font-mono tabular-nums">
+          <span className="text-xs font-semibold text-red-600 font-mono tabular-nums">
             (Sisa akhir {formatRupiah(totalRemaining)})
           </span>
         </div>

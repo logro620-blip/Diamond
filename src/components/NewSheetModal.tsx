@@ -97,7 +97,7 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
                 required
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full px-3 py-2 text-sm text-center border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600 font-mono"
+                className="w-full px-3 py-2 text-sm text-center border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 font-mono"
               />
             </div>
 
@@ -115,7 +115,7 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
                 required
                 value={pageNumber}
                 onChange={(e) => setPageNumber(parseInt(e.target.value, 10) || 1)}
-                className="w-full px-3 py-2 text-sm text-center border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600 font-mono tabular-nums"
+                className="w-full px-3 py-2 text-sm text-center border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 font-mono tabular-nums"
               />
             </div>
           </div>
@@ -126,7 +126,7 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
                 type="checkbox"
                 checked={carryForwardBalances}
                 onChange={(e) => setCarryForwardBalances(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
               />
               <div className="text-sm">
                 <div className="font-medium text-slate-900">
@@ -155,7 +155,7 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
                 max={200}
                 value={rowCount}
                 onChange={(e) => setRowCount(parseInt(e.target.value, 10) || 27)}
-                className="w-full px-3 py-2 text-sm text-center border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600 font-mono tabular-nums"
+                className="w-full px-3 py-2 text-sm text-center border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 font-mono tabular-nums"
               />
             </div>
           )}
@@ -170,7 +170,7 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
+              className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
             >
               Buat Lembar
             </button>

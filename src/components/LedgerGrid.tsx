@@ -5,6 +5,7 @@ import {
   calculateRowAdditions,
   calculateRowRemaining,
   calculateRowTotal,
+  extractNoteNominal,
   formatNominalInput,
   formatRupiah,
 } from '../data/initialData';
@@ -16,6 +17,9 @@ export interface MonthlyGridTotals {
   salesByCode: Record<string, number>;
   totalAdditions: number;
   totalPaid: number;
+  totalService: number;
+  totalBelanja: number;
+  netIncome: number;
 }
 
 interface LedgerGridProps {
@@ -31,21 +35,6 @@ interface LedgerGridProps {
   onAddRow: () => void;
 }
 
-function parseCurrencyInput(raw: string): number {
-  const cleaned = raw.trim().toLowerCase();
-  if (!cleaned) return 0;
-
-  if (cleaned.endsWith('rb') || cleaned.endsWith('k')) {
-    const numPart = cleaned.replace(/(rb|k)$/i, '').replace(/[^\d]/g, '');
-    const parsed = parseInt(numPart, 10);
-    return isNaN(parsed) ? 0 : parsed * 1000;
-  }
-
-  const digits = cleaned.replace(/[^\d]/g, '');
-  const parsed = parseInt(digits, 10);
-  return isNaN(parsed) ? 0 : parsed;
-}
-
 function summarizeNoteColumn(
   rows: LedgerRow[],
   field: 'service' | 'belanja'
@@ -57,11 +46,7 @@ function summarizeNoteColumn(
     const raw = (row[field] ?? '').trim();
     if (!raw) continue;
     filledCount += 1;
-
-    // Only sum if the entry is purely a numeric/currency expression (e.g. "50000", "50.000", "50rb", "50k")
-    if (/^[\d.,\s]+(rb|k)?$/i.test(raw)) {
-      numericSum += parseCurrencyInput(raw);
-    }
+    numericSum += extractNoteNominal(raw);
   }
 
   return { numericSum, filledCount };
@@ -138,7 +123,7 @@ const CurrencyCell: React.FC<CurrencyCellProps> = ({
         className={`w-full text-center font-mono text-[13px] leading-tight tabular-nums px-1.5 py-1 ${
           value > 0
             ? accentTone === 'paid'
-              ? 'text-teal-700 font-medium'
+              ? 'text-blue-700 font-medium'
               : 'text-slate-800'
             : 'text-slate-300'
         }`}
@@ -159,8 +144,8 @@ const CurrencyCell: React.FC<CurrencyCellProps> = ({
       onBlur={handleBlur}
       onChange={handleChange}
       onKeyDown={handleKeyDown}
-      className={`w-full bg-transparent text-center font-mono text-[13px] leading-tight tabular-nums px-1.5 py-1 rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-teal-600 focus:outline-none transition-colors placeholder:text-slate-300 ${
-        accentTone === 'paid' && value > 0 ? 'text-teal-700 font-medium' : 'text-slate-800'
+      className={`w-full bg-transparent text-center font-mono text-[13px] leading-tight tabular-nums px-1.5 py-1 rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none transition-colors placeholder:text-slate-300 ${
+        accentTone === 'paid' && value > 0 ? 'text-blue-700 font-medium' : 'text-slate-800'
       }`}
     />
   );
@@ -220,8 +205,8 @@ const QtyCell: React.FC<QtyCellProps> = ({
       }}
       onKeyDown={handleKeyDown}
       aria-label={`Baris ${rowNo} kode ${colKey}`}
-      className={`w-full text-center font-mono text-[13px] leading-tight tabular-nums py-1 px-1 rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-teal-600 focus:outline-none transition-colors ${
-        value > 0 ? 'text-slate-900 font-semibold bg-slate-50/70' : 'text-slate-400 bg-transparent'
+      className={`w-full text-center font-mono text-[13px] leading-tight tabular-nums py-1 px-1 rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none transition-colors ${
+        value > 0 ? 'text-blue-900 font-semibold bg-blue-50/50' : 'text-slate-400 bg-transparent'
       }`}
     />
   );
@@ -284,14 +269,14 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
     sumBayar - belanjaSummary.numericSum - serviceSummary.numericSum;
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+    <div className="bg-white border border-slate-200 border-t-2 border-t-blue-700 rounded-xl overflow-hidden">
       <div className="overflow-auto max-h-[82vh] print:max-h-none print:overflow-visible">
         <table className="w-full border-collapse text-center min-w-[1260px]">
-          <thead className="sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_#e2e8f0]">
-            <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
+          <thead className="sticky top-0 z-20 bg-blue-50/70 shadow-[inset_0_-1px_0_0_#bfdbfe]">
+            <tr className="bg-blue-50/70 border-b border-blue-200/80 text-xs font-medium text-blue-900">
               <th
                 rowSpan={2}
-                className="py-1.5 px-1 w-11 min-w-[44px] max-w-[48px] text-center border-r border-slate-200 sticky left-0 top-0 bg-slate-50 z-30 align-middle"
+                className="py-1.5 px-1 w-11 min-w-[44px] max-w-[48px] text-center font-bold border-r border-slate-200 sticky left-0 top-0 bg-blue-50/90 z-30 align-middle"
               >
                 No.
               </th>
@@ -300,53 +285,53 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                   key={cfg.id}
                   rowSpan={2}
                   title={`${cfg.label} — Rp ${formatRupiah(cfg.price)}`}
-                  className="py-1.5 px-1 w-12 min-w-[48px] text-center border-r border-slate-200 bg-slate-50 align-middle"
+                  className="py-1.5 px-1 w-12 min-w-[48px] text-center border-r border-slate-200 bg-blue-50/70 align-middle"
                 >
-                  <div className="font-semibold text-slate-900 text-sm leading-tight">{cfg.code}</div>
-                  <div className="text-[10px] font-mono text-slate-400 tabular-nums leading-tight">
+                  <div className="font-semibold text-blue-950 text-sm leading-tight">{cfg.code}</div>
+                  <div className="text-[10px] font-mono text-blue-700/70 tabular-nums leading-tight">
                     {cfg.price >= 1000 ? `${Math.round(cfg.price / 1000)}rb` : cfg.price}
                   </div>
                 </th>
               ))}
               <th
                 rowSpan={2}
-                className="py-1.5 px-3 w-36 min-w-[125px] text-center border-r border-slate-200 bg-slate-50 align-middle"
+                className="py-1.5 px-3 w-36 min-w-[125px] text-center border-r border-slate-200 bg-blue-50/70 align-middle"
               >
                 Sisa
               </th>
               <th
                 rowSpan={2}
-                className="py-1.5 px-3 w-36 min-w-[125px] text-center border-r border-slate-200 bg-slate-50 align-middle"
+                className="py-1.5 px-3 w-36 min-w-[125px] text-center border-r border-slate-200 bg-blue-50/70 align-middle"
               >
                 Total Tagihan
               </th>
               <th
                 rowSpan={2}
-                className="py-1.5 px-3 w-40 min-w-[135px] text-center border-r border-slate-200 bg-slate-50 align-middle"
+                className="py-1.5 px-3 w-40 min-w-[135px] text-center border-r border-slate-200 bg-blue-50/70 align-middle"
               >
                 Bayar
               </th>
               <th
                 rowSpan={2}
-                className="py-1.5 px-3 w-36 min-w-[125px] text-center border-r border-slate-200 bg-slate-50 align-middle"
+                className="py-1.5 px-3 w-36 min-w-[125px] text-center border-r border-slate-200 bg-blue-50/70 align-middle text-red-700"
               >
                 Sisa Akhir
               </th>
               <th
                 colSpan={3}
-                className="py-1 px-3 text-center border-b border-slate-200 bg-slate-50 font-semibold text-slate-700"
+                className="py-1 px-3 text-center border-b border-red-200/80 bg-red-50/70 font-semibold text-red-800"
               >
                 Catatan
               </th>
             </tr>
-            <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-medium text-slate-600">
-              <th className="py-1 px-2.5 min-w-[130px] text-center border-r border-slate-200 bg-slate-50">
+            <tr className="bg-red-50/60 border-b border-slate-200 text-[11px] font-medium text-red-800">
+              <th className="py-1 px-2.5 min-w-[130px] text-center border-r border-slate-200 bg-red-50/60">
                 Service
               </th>
-              <th className="py-1 px-2.5 min-w-[130px] text-center border-r border-slate-200 bg-slate-50">
+              <th className="py-1 px-2.5 min-w-[130px] text-center border-r border-slate-200 bg-red-50/60">
                 Belanja
               </th>
-              <th className="py-1 px-2.5 min-w-[140px] text-center bg-slate-50">
+              <th className="py-1 px-2.5 min-w-[140px] text-center bg-red-50/60">
                 Keterangan
               </th>
             </tr>
@@ -379,8 +364,8 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                 return (
                   <tr
                     key={row.rowNo}
-                    className={`group transition-colors hover:bg-slate-50/80 ${
-                      isPaidFull ? 'bg-emerald-50/20' : ''
+                    className={`group transition-colors hover:bg-blue-50/35 ${
+                      isPaidFull ? 'bg-blue-50/25' : ''
                     }`}
                   >
                     {/* Row number + optional member name */}
@@ -389,7 +374,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                       title={member?.name ? `${row.rowNo} · ${member.name}` : undefined}
                     >
                       <div className="flex flex-col items-center justify-center leading-none min-w-0">
-                        <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                        <span className="font-mono text-sm font-bold text-slate-900 tabular-nums shrink-0">
                           {row.rowNo}
                         </span>
                         {member?.name ? (
@@ -493,7 +478,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                                 bayar: total,
                               }))
                             }
-                            className="no-print absolute left-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 text-[10px] font-medium text-teal-700 bg-teal-50/95 border border-teal-200 hover:bg-teal-100 rounded transition-opacity cursor-pointer whitespace-nowrap z-10"
+                            className="no-print absolute left-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 bg-blue-50/95 border border-blue-200 hover:bg-blue-100 rounded transition-opacity cursor-pointer whitespace-nowrap z-10"
                           >
                             Lunas
                           </button>
@@ -506,16 +491,16 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                       {!hasActivity ? (
                         <span className="text-slate-300">-</span>
                       ) : isPaidFull ? (
-                        <span className="inline-flex items-center justify-center gap-1 text-xs font-sans font-semibold text-emerald-700">
+                        <span className="inline-flex items-center justify-center gap-1 text-xs font-sans font-semibold text-blue-700">
                           <Check className="w-3.5 h-3.5" />
                           Lunas
                         </span>
                       ) : remaining < 0 ? (
-                        <span className="text-teal-700 font-medium">
+                        <span className="text-blue-700 font-medium">
                           +{formatRupiah(Math.abs(remaining))}
                         </span>
                       ) : (
-                        <span className="text-slate-800 font-medium">
+                        <span className="text-red-600 font-medium">
                           {formatRupiah(remaining)}
                         </span>
                       )}
@@ -555,7 +540,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                             }
                           }}
                           aria-label={`Catatan service baris ${row.rowNo}`}
-                          className="w-full bg-transparent text-center text-[13px] leading-tight text-slate-700 px-2.5 py-1 rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-teal-600 focus:outline-none transition-colors"
+                          className="w-full bg-transparent text-center text-[13px] leading-tight text-slate-700 px-2.5 py-1 rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none transition-colors"
                         />
                       )}
                     </td>
@@ -593,7 +578,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                             }
                           }}
                           aria-label={`Catatan belanja baris ${row.rowNo}`}
-                          className="w-full bg-transparent text-center text-[13px] leading-tight text-slate-700 px-2.5 py-1 rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-teal-600 focus:outline-none transition-colors"
+                          className="w-full bg-transparent text-center text-[13px] leading-tight text-slate-700 px-2.5 py-1 rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none transition-colors"
                         />
                       )}
                     </td>
@@ -625,7 +610,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                             }
                           }}
                           aria-label={`Keterangan baris ${row.rowNo}`}
-                          className="w-full bg-transparent text-center text-[13px] leading-tight text-slate-700 px-2.5 py-1 rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-teal-600 focus:outline-none transition-colors"
+                          className="w-full bg-transparent text-center text-[13px] leading-tight text-slate-700 px-2.5 py-1 rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none transition-colors"
                         />
                       )}
                     </td>
@@ -654,10 +639,10 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
               <td className="py-2.5 px-3 text-center border-r border-slate-200 text-slate-900">
                 {formatRupiah(sumTotal)}
               </td>
-              <td className="py-2.5 px-3 text-center border-r border-slate-200 text-teal-700">
+              <td className="py-2.5 px-3 text-center border-r border-slate-200 text-blue-700">
                 {formatRupiah(sumBayar)}
               </td>
-              <td className="py-2.5 px-3 text-center border-r border-slate-200 text-slate-800">
+              <td className="py-2.5 px-3 text-center border-r border-slate-200 text-red-600">
                 {formatRupiah(sumSisa)}
               </td>
               <td className="py-2.5 px-2.5 text-center border-r border-slate-200 font-sans text-xs font-normal text-slate-600">
@@ -685,7 +670,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
               <td
                 title={`Total Bayar (${formatRupiah(sumBayar)}) - Service (${formatRupiah(serviceSummary.numericSum)}) - Belanja (${formatRupiah(belanjaSummary.numericSum)})`}
                 className={`py-2.5 px-3 text-center font-mono text-[13px] font-semibold tabular-nums ${
-                  netAfterExpenses < 0 ? 'text-red-600' : 'text-teal-800'
+                  netAfterExpenses < 0 ? 'text-red-600' : 'text-blue-800'
                 }`}
               >
                 {netAfterExpenses < 0
@@ -695,10 +680,10 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
             </tr>
 
             {isAdmin && (
-              <tr className="bg-amber-50/60 border-t border-slate-200 font-mono text-[13px] font-semibold text-slate-900 tabular-nums text-center">
+              <tr className="bg-red-50/60 border-t border-slate-200 font-mono text-[13px] font-semibold text-slate-900 tabular-nums text-center">
               <td
                 title="Sisa Es Cream"
-                className="py-1.5 px-0.5 w-11 min-w-[44px] max-w-[48px] border-r border-slate-200 font-sans text-[9px] leading-tight font-semibold text-amber-900 text-center sticky left-0 bg-amber-50/90"
+                className="py-1.5 px-0.5 w-11 min-w-[44px] max-w-[48px] border-r border-slate-200 font-sans text-[9px] leading-tight font-semibold text-red-800 text-center sticky left-0 bg-red-50/90"
               >
                 Sisa
                 <br />
@@ -718,8 +703,8 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                     className={`py-2 px-1 text-center border-r border-slate-200 ${
                       isEsCream
                         ? remainingEsCream < 0
-                          ? 'text-red-600 font-bold'
-                          : 'text-amber-900 font-bold'
+                          ? 'text-red-700 font-bold'
+                          : 'text-red-800 font-bold'
                         : 'text-slate-300 font-normal'
                     }`}
                   >
@@ -742,7 +727,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                         onUpdateEsCreamStock(isNaN(val) || val < 0 ? 0 : val);
                       }}
                       aria-label="Stok awal es cream"
-                      className="w-12 py-0.5 px-1 text-center font-mono text-xs font-semibold text-slate-900 bg-white border border-amber-200 rounded focus:border-teal-600 focus:outline-none tabular-nums"
+                      className="w-12 py-0.5 px-1 text-center font-mono text-xs font-semibold text-slate-900 bg-white border border-red-200 rounded focus:border-blue-600 focus:outline-none tabular-nums"
                     />
                   ) : (
                     <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
@@ -761,7 +746,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                 Sisa:{' '}
                 <span
                   className={`font-mono font-bold ${
-                    esCreamStock - totalEsCreamOut < 0 ? 'text-red-600' : 'text-amber-900'
+                    esCreamStock - totalEsCreamOut < 0 ? 'text-red-700' : 'text-red-800'
                   }`}
                 >
                   {esCreamStock - totalEsCreamOut}
@@ -776,17 +761,17 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
               <td className="py-2 px-2.5 text-center border-r border-slate-200 text-slate-300 font-normal">
                 -
               </td>
-              <td className="py-2 px-3 text-center font-sans text-[11px] font-normal text-amber-800 whitespace-nowrap">
+              <td className="py-2 px-3 text-center font-sans text-[11px] font-normal text-red-700 whitespace-nowrap">
                 Stok - Keluar S
               </td>
             </tr>
             )}
 
             {isAdmin && monthlyTotals && (
-              <tr className="bg-teal-50/40 border-t border-slate-200 font-mono text-[13px] font-semibold text-teal-900 tabular-nums text-center">
+              <tr className="bg-blue-50/50 border-t border-slate-200 font-mono text-[13px] font-semibold text-blue-900 tabular-nums text-center">
                 <td
                   title="Data bulanan otomatis reset ke 0 setiap tanggal 1"
-                  className="py-2.5 px-0.5 w-11 min-w-[44px] max-w-[48px] border-r border-slate-200 font-sans text-[10px] font-semibold text-teal-800 text-center sticky left-0 bg-teal-50/70"
+                  className="py-2.5 px-0.5 w-11 min-w-[44px] max-w-[48px] border-r border-slate-200 font-sans text-[10px] font-semibold text-blue-800 text-center sticky left-0 bg-blue-50/80"
                 >
                   Bulanan
                 </td>
@@ -797,7 +782,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                     <td
                       key={`monthly-${cfg.id}`}
                       title={`Total ${cfg.code} (${monthlyTotals.monthLabel}): ${mQty}x · Rp ${formatRupiah(mSales)}`}
-                      className="py-2.5 px-1 text-center border-r border-slate-200 text-teal-800"
+                      className="py-2.5 px-1 text-center border-r border-slate-200 text-blue-800"
                     >
                       {mQty}
                     </td>
@@ -811,21 +796,47 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                 </td>
                 <td
                   title={`Total pembayaran masuk bulan ${monthlyTotals.monthLabel}`}
-                  className="py-2.5 px-3 text-center border-r border-slate-200 text-teal-700"
+                  className="py-2.5 px-3 text-center border-r border-slate-200 text-blue-700"
                 >
                   {formatRupiah(monthlyTotals.totalPaid)}
                 </td>
                 <td className="py-2.5 px-3 text-center border-r border-slate-200 text-slate-400 font-normal">
                   -
                 </td>
-                <td className="py-2.5 px-2.5 text-center border-r border-slate-200 text-slate-400 font-normal">
-                  -
+                <td
+                  title={`Total service bulan ${monthlyTotals.monthLabel}`}
+                  className={`py-2.5 px-2.5 text-center border-r border-slate-200 font-mono text-xs ${
+                    monthlyTotals.totalService > 0 ? 'text-red-600 font-semibold' : 'text-slate-400 font-normal'
+                  }`}
+                >
+                  {monthlyTotals.totalService > 0 ? `-${formatRupiah(monthlyTotals.totalService)}` : '-'}
                 </td>
-                <td className="py-2.5 px-2.5 text-center border-r border-slate-200 text-slate-400 font-normal">
-                  -
+                <td
+                  title={`Total belanja bulan ${monthlyTotals.monthLabel}`}
+                  className={`py-2.5 px-2.5 text-center border-r border-slate-200 font-mono text-xs ${
+                    monthlyTotals.totalBelanja > 0 ? 'text-red-600 font-semibold' : 'text-slate-400 font-normal'
+                  }`}
+                >
+                  {monthlyTotals.totalBelanja > 0 ? `-${formatRupiah(monthlyTotals.totalBelanja)}` : '-'}
                 </td>
-                <td className="py-2.5 px-3 text-center font-sans text-xs font-medium text-teal-800 whitespace-nowrap">
-                  Total {monthlyTotals.monthLabel} ({monthlyTotals.sheetCount} hal)
+                <td
+                  title={`Total Pendapatan (${formatRupiah(monthlyTotals.totalPaid)}) - Service (${formatRupiah(monthlyTotals.totalService)}) - Belanja (${formatRupiah(monthlyTotals.totalBelanja)})`}
+                  className="py-2.5 px-3 text-center font-sans text-xs font-medium whitespace-nowrap"
+                >
+                  <div className="flex flex-col items-center leading-tight">
+                    <span
+                      className={`font-mono font-semibold ${
+                        monthlyTotals.netIncome < 0 ? 'text-red-600' : 'text-blue-800'
+                      }`}
+                    >
+                      {monthlyTotals.netIncome < 0
+                        ? `-${formatRupiah(Math.abs(monthlyTotals.netIncome))}`
+                        : formatRupiah(monthlyTotals.netIncome)}
+                    </span>
+                    <span className="text-[10px] text-blue-700/80">
+                      {monthlyTotals.monthLabel} ({monthlyTotals.sheetCount} hal)
+                    </span>
+                  </div>
                 </td>
               </tr>
             )}
@@ -838,7 +849,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
           <button
             type="button"
             onClick={onAddRow}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-teal-700 py-1 px-2 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-blue-700 py-1 px-2 rounded-md hover:bg-blue-50 transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             Tambah Baris #{rows.length > 0 ? Math.max(...rows.map((r) => r.rowNo)) + 1 : 1}

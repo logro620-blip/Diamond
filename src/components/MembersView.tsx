@@ -52,13 +52,13 @@ export const MembersView: React.FC<MembersViewProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Cari nomor atau nama..."
-              className="px-9 py-2 text-sm text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600 w-56"
+              className="px-9 py-2 text-sm text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 w-56"
             />
           </div>
           <button
             type="button"
             onClick={onAddMemberRow}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             Tambah Nomor
@@ -94,7 +94,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
                 return (
                   <tr key={member.rowNo} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-2 px-4 text-center font-mono text-xs font-semibold text-slate-600 tabular-nums border-r border-slate-200">
+                    <td className="py-2 px-4 text-center font-mono text-sm font-bold text-slate-900 tabular-nums border-r border-slate-200">
                       #{member.rowNo}
                     </td>
                     <td className="p-1 border-r border-slate-200">
@@ -105,7 +105,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                         onChange={(e) =>
                           onUpdateMember(member.rowNo, { name: e.target.value })
                         }
-                        className="w-full px-3 py-1.5 text-center text-sm bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-teal-600 focus:outline-none"
+                        className="w-full px-3 py-1.5 text-center text-sm bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none"
                       />
                     </td>
                     <td className="p-1 border-r border-slate-200">
@@ -116,7 +116,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                         onChange={(e) =>
                           onUpdateMember(member.rowNo, { note: e.target.value })
                         }
-                        className="w-full px-3 py-1.5 text-center text-sm text-slate-600 bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-teal-600 focus:outline-none"
+                        className="w-full px-3 py-1.5 text-center text-sm text-slate-600 bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none"
                       />
                     </td>
                     <td className="py-2 px-4 text-center font-mono text-[13px] tabular-nums text-slate-700 border-r border-slate-200">
@@ -126,11 +126,11 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       {total === 0 ? (
                         <span className="text-slate-300">-</span>
                       ) : remaining === 0 ? (
-                        <span className="font-sans text-xs font-semibold text-emerald-700">
+                        <span className="font-sans text-xs font-semibold text-blue-700">
                           Lunas
                         </span>
                       ) : (
-                        <span className="font-medium text-slate-900">
+                        <span className="font-medium text-red-600">
                           {formatRupiah(remaining)}
                         </span>
                       )}

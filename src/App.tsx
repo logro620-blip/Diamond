@@ -53,6 +53,7 @@ import {
   formatDateIndo,
   formatRupiah,
   formatShortDate,
+  summarizeSheetNotes,
 } from './data/initialData';
 import {
   auth,
@@ -188,9 +189,17 @@ function mergeAutoRowNotes(
   }
 
   const autoLinePattern = /^No\.\s+\d+(?:\s+\([^)]*\))?:/;
-  const manualLines = existingText
-    .split('\n')
-    .filter((line) => line.trim().length > 0 && !autoLinePattern.test(line.trim()));
+  const nonAutoLines = existingText
+    ? existingText.split('\n').filter((line) => !autoLinePattern.test(line.trim()))
+    : [];
+
+  while (
+    nonAutoLines.length > 0 &&
+    nonAutoLines[0].trim() === '' &&
+    (nonAutoLines.length > 1 || !existingText.endsWith('\n'))
+  ) {
+    nonAutoLines.shift();
+  }
 
   const rowLines: string[] = [];
   for (const row of rows) {
@@ -201,7 +210,7 @@ function mergeAutoRowNotes(
     rowLines.push(`${prefix}: ${rawVal}`);
   }
 
-  return [...rowLines, ...manualLines].join('\n').slice(0, 2000);
+  return [...rowLines, ...nonAutoLines].join('\n').slice(0, 2000);
 }
 
 function applyDailyRollover(currentState: LedgerState): LedgerState {
@@ -1390,6 +1399,8 @@ export default function App() {
     let totalPaid = 0;
     let totalCash = 0;
     let totalQris = 0;
+    let totalService = 0;
+    let totalBelanja = 0;
     const qtyByCode: Record<string, number> = {};
     const salesByCode: Record<string, number> = {};
     for (const cfg of state.itemConfigs) {
@@ -1400,6 +1411,9 @@ export default function App() {
     for (const sheet of state.sheets) {
       if (sheet.date.slice(0, 7) !== monthKey) continue;
       sheetCount += 1;
+      const noteSummary = summarizeSheetNotes(sheet, state.members);
+      totalService += noteSummary.serviceTotal;
+      totalBelanja += noteSummary.belanjaTotal;
       for (const row of sheet.rows) {
         totalAdditions += calculateRowAdditions(row, state.itemConfigs);
         totalPaid += row.bayar;
@@ -1438,6 +1452,8 @@ export default function App() {
         ? `${bulanList[parts[1] - 1] ?? ''} ${parts[0]}`
         : monthKey;
 
+    const netIncome = totalPaid - totalService - totalBelanja;
+
     return {
       monthLabel,
       sheetCount,
@@ -1447,8 +1463,11 @@ export default function App() {
       totalPaid,
       totalCash,
       totalQris,
+      totalService,
+      totalBelanja,
+      netIncome,
     };
-  }, [state.sheets, state.itemConfigs, activeSheet.date]);
+  }, [state.sheets, state.itemConfigs, state.members, activeSheet.date]);
 
   const nextPageNumber =
     state.sheets.length > 0
@@ -1696,21 +1715,21 @@ export default function App() {
     { id: 'payment', label: 'Pembayaran QRIS / Cash', icon: QrCode },
     { id: 'members', label: 'Daftar Nomor', icon: Users },
     { id: 'codes', label: 'Kode & Harga', icon: SlidersHorizontal },
-    { id: 'recap', label: 'Rekap & Ekspor', icon: History },
+    { id: 'recap', label: 'Rekap Bulanan', icon: History },
   ];
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full">
-      <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
+      <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 border-t-2 border-t-blue-700 shrink-0 bg-white">
         <div className="flex items-center gap-2.5 min-w-0">
           <img
             src="/assets/aistudio/images_a0da85b8.jpg"
             alt="Logo Buku Harian"
             referrerPolicy="no-referrer"
-            className="w-8 h-8 rounded-lg object-cover shrink-0 border border-slate-200"
+            className="w-8 h-8 rounded-lg object-cover shrink-0 border border-blue-200"
           />
-          <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
-            Buku Harian
+          <span className="font-display text-base font-bold tracking-tight text-blue-900 whitespace-nowrap">
+            Buku <span className="text-red-600">Harian</span>
           </span>
         </div>
         <button
@@ -1737,11 +1756,11 @@ export default function App() {
               }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                 active
-                  ? 'bg-teal-50 text-teal-800'
+                  ? 'bg-blue-50 text-blue-800 border-l-2 border-l-red-600'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
-              <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-700' : 'text-slate-400'}`} />
+              <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-700' : 'text-slate-400'}`} />
               <span>{item.label}</span>
             </button>
           );
@@ -1757,7 +1776,7 @@ export default function App() {
               setIsNewSheetOpen(true);
               setIsMobileSidebarOpen(false);
             }}
-            className="text-xs font-medium text-teal-700 hover:text-teal-800 cursor-pointer"
+            className="text-xs font-semibold text-red-600 hover:text-red-700 cursor-pointer"
           >
             + Baru
           </button>
@@ -1772,7 +1791,7 @@ export default function App() {
                 key={sheet.id}
                 className={`w-full rounded-lg border transition-colors ${
                   isSelected
-                    ? 'bg-white border-slate-200 text-slate-900 shadow-2xs'
+                    ? 'bg-white border-blue-200 border-l-2 border-l-blue-700 text-blue-950 shadow-2xs'
                     : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
@@ -1853,12 +1872,12 @@ export default function App() {
         >
           {shareFeedback === 'idle' ? (
             <>
-              <Share2 className="w-3.5 h-3.5 text-teal-700" />
+              <Share2 className="w-3.5 h-3.5 text-blue-700" />
               Bagikan Aplikasi
             </>
           ) : (
             <>
-              <Check className="w-3.5 h-3.5 text-emerald-600" />
+              <Check className="w-3.5 h-3.5 text-blue-600" />
               {shareFeedback === 'copied' ? 'Link Tersalin' : 'Dibagikan'}
             </>
           )}
@@ -1867,7 +1886,7 @@ export default function App() {
         <button
           type="button"
           onClick={handleAdminLogout}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-700 bg-teal-50/70 hover:bg-teal-100 rounded-lg transition-colors cursor-pointer"
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50/80 border border-red-200/80 hover:bg-red-100 rounded-lg transition-colors cursor-pointer"
         >
           <Lock className="w-3.5 h-3.5" />
           Kunci Mode Admin
@@ -1936,7 +1955,7 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar Contract */}
-        <header className="no-print h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+        <header className="no-print h-14 bg-white border-b border-slate-200 border-t-2 border-t-red-600 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             {isAdmin && (
               <button
@@ -1953,10 +1972,10 @@ export default function App() {
                 src="/assets/aistudio/images_a0da85b8.jpg"
                 alt="Logo Buku Harian"
                 referrerPolicy="no-referrer"
-                className={`${isAdmin ? 'lg:hidden' : ''} w-6 h-6 rounded object-cover shrink-0 border border-slate-200`}
+                className={`${isAdmin ? 'lg:hidden' : ''} w-6 h-6 rounded object-cover shrink-0 border border-blue-200`}
               />
-              <span className="font-medium text-slate-500 whitespace-nowrap">
-                Buku Harian
+              <span className="font-semibold text-blue-800 whitespace-nowrap">
+                Buku <span className="text-red-600">Harian</span>
               </span>
               <span className="text-slate-300">/</span>
               <span className="font-semibold text-slate-900 truncate">
@@ -1965,7 +1984,7 @@ export default function App() {
                 {effectiveTab === 'payment' && 'Pembayaran QRIS / Cash'}
                 {effectiveTab === 'members' && 'Daftar Nomor'}
                 {effectiveTab === 'codes' && 'Kode & Harga'}
-                {effectiveTab === 'recap' && 'Rekap & Ekspor'}
+                {effectiveTab === 'recap' && 'Rekap Bulanan'}
               </span>
             </div>
           </div>
@@ -1977,19 +1996,19 @@ export default function App() {
               title="Status Sinkronisasi & Login Firebase"
               className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 syncStatus === 'synced'
-                  ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 hover:bg-emerald-100/80'
+                  ? 'bg-blue-50 border-blue-200 text-blue-800 hover:bg-blue-100'
                   : syncStatus === 'syncing' || syncStatus === 'connecting'
-                  ? 'bg-teal-50 border-teal-200 text-teal-800 hover:bg-teal-100'
+                  ? 'bg-blue-50 border-blue-200 text-blue-800 hover:bg-blue-100'
                   : syncStatus === 'error' ||
                     syncStatus === 'unauthorized' ||
                     syncStatus === 'unverified'
-                  ? 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                  ? 'bg-red-50 border-red-200 text-red-800 hover:bg-red-100'
                   : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
               }`}
             >
               {syncStatus === 'synced' && (
                 <>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                   <span className="hidden md:inline">
                     {firebaseUser ? 'Cloud Tersinkron' : 'Live Publik'}
                   </span>
@@ -1997,7 +2016,7 @@ export default function App() {
               )}
               {(syncStatus === 'syncing' || syncStatus === 'connecting') && (
                 <>
-                  <RefreshCw className="w-3.5 h-3.5 text-teal-700 animate-spin shrink-0" />
+                  <RefreshCw className="w-3.5 h-3.5 text-blue-700 animate-spin shrink-0" />
                   <span className="hidden md:inline">
                     {syncStatus === 'connecting' ? 'Menghubungkan...' : 'Menyinkronkan...'}
                   </span>
@@ -2005,13 +2024,13 @@ export default function App() {
               )}
               {syncStatus === 'unverified' && (
                 <>
-                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
                   <span className="hidden md:inline">Verifikasi Email</span>
                 </>
               )}
               {syncStatus === 'unauthorized' && (
                 <>
-                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
                   <span className="hidden md:inline">Izin Terbatas</span>
                 </>
               )}
@@ -2039,18 +2058,18 @@ export default function App() {
               title="Bagikan atau salin tautan aplikasi"
               className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 shareFeedback !== 'idle'
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  ? 'bg-blue-50 border-blue-200 text-blue-800'
                   : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
               }`}
             >
               {shareFeedback === 'idle' ? (
                 <>
-                  <Share2 className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <Share2 className="w-3.5 h-3.5 text-blue-700 shrink-0" />
                   <span className="hidden sm:inline">Bagikan</span>
                 </>
               ) : (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                   <span className="hidden sm:inline">
                     {shareFeedback === 'copied' ? 'Tersalin' : 'Dibagikan'}
                   </span>
@@ -2064,15 +2083,15 @@ export default function App() {
                   type="button"
                   onClick={handleAdminLogout}
                   title="Keluar dari mode admin (ubah ke mode lihat saja)"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Unlock className="w-3.5 h-3.5 text-teal-700" />
+                  <Unlock className="w-3.5 h-3.5 text-red-600" />
                   <span className="hidden sm:inline">Mode Admin</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsNewSheetOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   Lembar Baru
@@ -2082,7 +2101,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={openAdminModal}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-slate-800 hover:bg-slate-900 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Lock className="w-3.5 h-3.5" />
                 Akses Admin
@@ -2096,9 +2115,9 @@ export default function App() {
             (syncStatus === 'unverified' ||
               syncStatus === 'unauthorized' ||
               syncStatus === 'error') && (
-              <div className="no-print px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900">
+              <div className="no-print px-4 py-3 bg-red-50 border border-red-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-red-900">
                 <div className="flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
                   <div>
                     {syncStatus === 'unverified' && (
                       <span>
@@ -2120,7 +2139,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setIsCloudModalOpen(true)}
-                  className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg self-start sm:self-auto whitespace-nowrap cursor-pointer"
+                  className="px-3 py-1.5 text-xs font-medium text-red-800 bg-white border border-red-300 hover:bg-red-100 rounded-lg self-start sm:self-auto whitespace-nowrap cursor-pointer"
                 >
                   Buka Pengaturan Cloud
                 </button>
@@ -2207,7 +2226,7 @@ export default function App() {
                     )
                   )}
 
-                  <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  <div className="inline-flex items-center gap-1 p-1 bg-blue-50/80 border border-blue-100 rounded-lg">
                     {(
                       [
                         { id: 'all', label: 'Semua' },
@@ -2222,7 +2241,9 @@ export default function App() {
                         onClick={() => setRowFilter(tab.id)}
                         className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           rowFilter === tab.id
-                            ? 'bg-white text-slate-900 shadow-2xs'
+                            ? tab.id === 'unpaid'
+                              ? 'bg-red-600 text-white shadow-2xs'
+                              : 'bg-blue-700 text-white shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -2240,7 +2261,7 @@ export default function App() {
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Cari no, nama, catatan..."
-                      className="px-9 py-1.5 text-sm text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600 w-full sm:w-52"
+                      className="px-9 py-1.5 text-sm text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 w-full sm:w-52"
                     />
                   </div>
 
@@ -2274,7 +2295,7 @@ export default function App() {
                   <SummaryStrip rows={activeSheet.rows} itemConfigs={state.itemConfigs} />
 
                   {/* Live Monthly Total Bar for Active Month */}
-                  <div className="no-print bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs sm:text-sm">
+                  <div className="no-print bg-white border border-slate-200 border-l-4 border-l-red-600 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs sm:text-sm">
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                       <span className="font-semibold text-slate-900">
                         Total Bulan {activeMonthTotals.monthLabel}
@@ -2285,20 +2306,37 @@ export default function App() {
                       </span>
                       <span className="text-slate-400">·</span>
                       <span className="text-slate-700 font-mono tabular-nums">
-                        Total Masuk:{' '}
-                        <strong className="text-teal-700">
-                          Rp {formatRupiah(activeMonthTotals.totalPaid)}
+                        Total Pendapatan:{' '}
+                        <strong
+                          className={
+                            activeMonthTotals.netIncome < 0 ? 'text-red-600' : 'text-blue-700'
+                          }
+                        >
+                          {activeMonthTotals.netIncome < 0
+                            ? `-Rp ${formatRupiah(Math.abs(activeMonthTotals.netIncome))}`
+                            : `Rp ${formatRupiah(activeMonthTotals.netIncome)}`}
                         </strong>{' '}
                         <span className="text-xs text-slate-500">
                           (Cash {formatRupiah(activeMonthTotals.totalCash)} · QRIS{' '}
-                          {formatRupiah(activeMonthTotals.totalQris)})
+                          {formatRupiah(activeMonthTotals.totalQris)}
+                          {(activeMonthTotals.totalService > 0 ||
+                            activeMonthTotals.totalBelanja > 0) && (
+                            <>
+                              {' '}
+                              · <span className="text-red-600">
+                                -Service {formatRupiah(activeMonthTotals.totalService)} &amp; Belanja{' '}
+                                {formatRupiah(activeMonthTotals.totalBelanja)}
+                              </span>
+                            </>
+                          )}
+                          )
                         </span>
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setActiveTab('recap')}
-                      className="text-xs font-medium text-teal-700 hover:underline self-start lg:self-auto whitespace-nowrap cursor-pointer"
+                      className="text-xs font-medium text-red-600 hover:underline self-start lg:self-auto whitespace-nowrap cursor-pointer"
                     >
                       Lihat Rekap 12 Bulan →
                     </button>
@@ -2339,7 +2377,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => setActiveTab('codes')}
-                          className="no-print text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                          className="no-print text-xs font-medium text-blue-700 hover:underline cursor-pointer"
                         >
                           Ubah Harga
                         </button>
@@ -2387,7 +2425,7 @@ export default function App() {
                         Catatan Halaman (Hal. {activeSheet.pageNumber})
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        Otomatis terisi saat mencatat Service, Belanja &amp; Keterangan di tabel
+                        Otomatis terisi dari kolom Service, Belanja &amp; Keterangan pada tabel
                       </div>
                     </div>
 
@@ -2401,7 +2439,12 @@ export default function App() {
                         </label>
                         <textarea
                           id="page-service-note"
-                          value={activeSheet.serviceNote ?? ''}
+                          value={mergeAutoRowNotes(
+                            activeSheet.serviceNote ?? '',
+                            activeSheet.rows,
+                            'service',
+                            state.members
+                          )}
                           onChange={(e) =>
                             updateActiveSheet((s) => ({
                               ...s,
@@ -2409,7 +2452,7 @@ export default function App() {
                             }))
                           }
                           placeholder="Catatan service harian..."
-                          className="min-h-[96px] w-full p-2.5 text-sm text-center font-mono text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none resize-y"
+                          className="min-h-[96px] w-full p-2.5 text-sm text-center font-mono text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:bg-white focus:border-blue-600 focus:outline-none resize-y"
                         />
                       </div>
 
@@ -2422,7 +2465,12 @@ export default function App() {
                         </label>
                         <textarea
                           id="page-belanja-note"
-                          value={activeSheet.belanjaNote ?? ''}
+                          value={mergeAutoRowNotes(
+                            activeSheet.belanjaNote ?? '',
+                            activeSheet.rows,
+                            'belanja',
+                            state.members
+                          )}
                           onChange={(e) =>
                             updateActiveSheet((s) => ({
                               ...s,
@@ -2430,7 +2478,7 @@ export default function App() {
                             }))
                           }
                           placeholder="Catatan belanja harian..."
-                          className="min-h-[96px] w-full p-2.5 text-sm text-center font-mono text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none resize-y"
+                          className="min-h-[96px] w-full p-2.5 text-sm text-center font-mono text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:bg-white focus:border-blue-600 focus:outline-none resize-y"
                         />
                       </div>
                     </div>
@@ -2444,12 +2492,17 @@ export default function App() {
                       </label>
                       <textarea
                         id="page-note"
-                        value={activeSheet.pageNote}
+                        value={mergeAutoRowNotes(
+                          activeSheet.pageNote ?? '',
+                          activeSheet.rows,
+                          'catatan',
+                          state.members
+                        )}
                         onChange={(e) =>
                           updateActiveSheet((s) => ({ ...s, pageNote: e.target.value }))
                         }
                         placeholder="Tulis catatan tambahan halaman, token, konfirmasi, atau rekap manual..."
-                        className="flex-1 min-h-[76px] w-full p-2.5 text-sm text-center font-mono text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none resize-y"
+                        className="flex-1 min-h-[76px] w-full p-2.5 text-sm text-center font-mono text-slate-700 bg-slate-50/70 border border-slate-200 rounded-lg focus:bg-white focus:border-blue-600 focus:outline-none resize-y"
                       />
                     </div>
                   </div>
@@ -2531,7 +2584,7 @@ export default function App() {
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Lock className="w-4 h-4 text-teal-700" />
+                <Lock className="w-4 h-4 text-red-600" />
                 <h2 className="text-base font-semibold text-slate-900">
                   Akses Admin
                 </h2>
@@ -2563,7 +2616,7 @@ export default function App() {
                     if (adminCodeError) setAdminCodeError('');
                   }}
                   placeholder="Masukkan kode akses admin..."
-                  className="w-full px-9 py-2 text-sm text-center font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none"
+                  className="w-full px-9 py-2 text-sm text-center font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-blue-600 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -2595,7 +2648,7 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2 text-xs sm:text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+                  className="flex-1 py-2 text-xs sm:text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
                 >
                   Masuk Admin
                 </button>

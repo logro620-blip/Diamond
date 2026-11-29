@@ -259,7 +259,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
             {user ? (
-              <Cloud className="w-4 h-4 text-teal-700" />
+              <Cloud className="w-4 h-4 text-blue-700" />
             ) : (
               <CloudOff className="w-4 h-4 text-slate-500" />
             )}
@@ -281,7 +281,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
           <div
             className={`px-3.5 py-2.5 text-xs rounded-lg border flex items-start gap-2 ${
               authMessage.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                ? 'bg-blue-50 border-blue-200 text-blue-800'
                 : 'bg-red-50 border-red-200 text-red-700'
             }`}
           >
@@ -295,16 +295,16 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
         )}
 
         {syncError && (
-          <div className="px-3.5 py-2.5 text-xs rounded-lg border bg-amber-50 border-amber-200 text-amber-900 flex items-start justify-between gap-2">
+          <div className="px-3.5 py-2.5 text-xs rounded-lg border bg-red-50 border-red-200 text-red-900 flex items-start justify-between gap-2">
             <div className="flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
               <span>{syncError}</span>
             </div>
             {user && (
               <button
                 type="button"
                 onClick={() => void onRetrySync()}
-                className="text-xs font-semibold text-amber-900 underline shrink-0 cursor-pointer"
+                className="text-xs font-semibold text-red-800 underline shrink-0 cursor-pointer"
               >
                 Coba Lagi
               </button>
@@ -315,7 +315,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
         {!user ? (
           <div className="space-y-4">
             {syncStatus === 'synced' ? (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900 leading-relaxed">
+              <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 leading-relaxed">
                 <strong>Mode Lihat Publik Aktif:</strong> Anda sedang melihat isi pembukuan terbaru secara <strong>real-time (hanya lihat)</strong> tanpa perlu login. Masuk dengan akun <strong>Admin</strong> di bawah hanya jika Anda ingin mengedit atau menambah data.
               </div>
             ) : (
@@ -368,7 +368,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="nama@email.com"
-                    className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none"
+                    className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-blue-600 focus:outline-none"
                   />
                 </div>
               </div>
@@ -386,7 +386,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Minimal 6 karakter"
-                    className="w-full pl-9 pr-9 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none"
+                    className="w-full pl-9 pr-9 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-blue-600 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -409,7 +409,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                     type="button"
                     onClick={handleForgotPassword}
                     disabled={authLoading}
-                    className="text-xs text-teal-700 hover:underline cursor-pointer"
+                    className="text-xs text-blue-700 hover:underline cursor-pointer"
                   >
                     Lupa kata sandi?
                   </button>
@@ -421,7 +421,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                 <button
                   type="submit"
                   disabled={authLoading}
-                  className="px-4 py-2 text-xs sm:text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg cursor-pointer"
                 >
                   {authLoading
                     ? 'Memproses...'
@@ -446,8 +446,8 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                 <span
                   className={`px-2 py-0.5 rounded font-medium ${
                     user.emailVerified
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-amber-100 text-amber-800'
+                      ? 'bg-blue-100 text-blue-800'
+                      : 'bg-red-100 text-red-800'
                   }`}
                 >
                   {user.emailVerified ? 'Email Terverifikasi' : 'Belum Verifikasi'}
@@ -468,7 +468,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                 >
                   {copiedUid ? (
                     <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <Check className="w-3.5 h-3.5 text-blue-700" />
                       Tersalin
                     </>
                   ) : (
@@ -516,7 +516,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
             </div>
 
             {!user.emailVerified && (
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg space-y-2 text-xs text-amber-900">
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg space-y-2 text-xs text-red-900">
                 <div className="font-semibold">Verifikasi Email Diperlukan untuk Penulisan Cloud</div>
                 <p className="leading-relaxed">
                   Aturan keamanan Firestore mensyaratkan email terverifikasi sebelum akun dapat menulis atau mengelola data.
@@ -542,7 +542,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                       }
                     }}
                     disabled={authLoading}
-                    className="px-3 py-1.5 text-xs font-medium text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer"
+                    className="px-3 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-md cursor-pointer"
                   >
                     Kirim Email Verifikasi
                   </button>
@@ -557,7 +557,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                       }
                     }}
                     disabled={authLoading}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-md cursor-pointer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-red-800 bg-white border border-red-300 hover:bg-red-100 rounded-md cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     Saya Sudah Verifikasi
@@ -583,8 +583,8 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
 
             {/* Safe Local Migration & Backup */}
             {isVerifiedAdmin && (
-              <div className="p-3.5 bg-teal-50/50 border border-teal-200 rounded-xl space-y-2.5 text-xs">
-                <div className="font-semibold text-teal-900 flex items-center gap-1.5">
+              <div className="p-3.5 bg-blue-50/50 border border-blue-200 rounded-xl space-y-2.5 text-xs">
+                <div className="font-semibold text-blue-900 flex items-center gap-1.5">
                   <Upload className="w-3.5 h-3.5" />
                   Migrasi & Cadangan Data Lokal
                 </div>
@@ -599,7 +599,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                     type="button"
                     onClick={handleMigrateClick}
                     disabled={migrating}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     {migrating ? 'Memigrasikan...' : 'Migrasi / Gabung Data Lokal ke Cloud'}
@@ -621,7 +621,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
             {isVerifiedAdmin && (
               <div className="p-3.5 bg-white border border-slate-200 rounded-xl space-y-3 text-xs">
                 <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-teal-700" />
+                  <ShieldCheck className="w-4 h-4 text-blue-700" />
                   Kelola Izin Pengguna (ledgerAccess)
                 </div>
 
@@ -629,7 +629,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                   <div
                     className={`px-3 py-2 rounded-lg border ${
                       accessFeedback.type === 'success'
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        ? 'bg-blue-50 border-blue-200 text-blue-800'
                         : 'bg-red-50 border-red-200 text-red-700'
                     }`}
                   >
@@ -645,7 +645,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                       value={targetUid}
                       onChange={(e) => setTargetUid(e.target.value)}
                       placeholder="Tempel UID pengguna..."
-                      className="flex-1 px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none"
+                      className="flex-1 px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-blue-600 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -663,12 +663,12 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                       value={targetName}
                       onChange={(e) => setTargetName(e.target.value)}
                       placeholder="Nama (opsional)"
-                      className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none"
+                      className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-blue-600 focus:outline-none"
                     />
                     <select
                       value={targetRole}
                       onChange={(e) => setTargetRole(e.target.value as LedgerRole)}
-                      className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-teal-600 focus:outline-none"
+                      className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:border-blue-600 focus:outline-none"
                     >
                       <option value="viewer">Viewer (Lihat Saja)</option>
                       <option value="admin">Admin (Edit Penuh)</option>
@@ -678,7 +678,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                         type="checkbox"
                         checked={targetActive}
                         onChange={(e) => setTargetActive(e.target.checked)}
-                        className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                        className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
                       />
                       <span>Aktif</span>
                     </label>
@@ -687,7 +687,7 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
                   <button
                     type="submit"
                     disabled={accessBusy || !targetUid.trim()}
-                    className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 text-xs font-medium text-white bg-slate-800 hover:bg-slate-900 disabled:opacity-50 rounded-lg cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg cursor-pointer"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     {accessBusy ? 'Menyimpan...' : 'Simpan Izin ke ledgerAccess'}

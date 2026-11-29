@@ -74,7 +74,7 @@ export const CodeSettingsView: React.FC<CodeSettingsViewProps> = ({
                     type="text"
                     value={cfg.label}
                     onChange={(e) => onUpdateConfig(cfg.id, { label: e.target.value })}
-                    className="w-full px-2.5 py-1.5 text-center text-sm bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-teal-600 focus:outline-none"
+                    className="w-full px-2.5 py-1.5 text-center text-sm bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none"
                   />
                 </td>
                 <td className="p-1.5 border-r border-slate-200">
@@ -88,7 +88,7 @@ export const CodeSettingsView: React.FC<CodeSettingsViewProps> = ({
                         const { value } = formatNominalInput(e.target.value);
                         onUpdateConfig(cfg.id, { price: value });
                       }}
-                      className="w-32 text-center font-mono tabular-nums px-2.5 py-1.5 text-sm bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-teal-600 focus:outline-none"
+                      className="w-32 text-center font-mono tabular-nums px-2.5 py-1.5 text-sm bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none"
                     />
                   </div>
                 </td>
@@ -135,7 +135,7 @@ export const CodeSettingsView: React.FC<CodeSettingsViewProps> = ({
               value={newCode}
               onChange={(e) => setNewCode(e.target.value)}
               placeholder="Mis. K"
-              className="w-full px-3 py-2 text-sm text-center font-mono uppercase border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+              className="w-full px-3 py-2 text-sm text-center font-mono uppercase border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
             />
           </div>
           <div className="sm:col-span-2">
@@ -148,7 +148,7 @@ export const CodeSettingsView: React.FC<CodeSettingsViewProps> = ({
               value={newLabel}
               onChange={(e) => setNewLabel(e.target.value)}
               placeholder="Mis. Kopi / Tambahan Lain"
-              className="w-full px-3 py-2 text-sm text-center border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+              className="w-full px-3 py-2 text-sm text-center border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
             />
           </div>
           <div>
@@ -162,7 +162,7 @@ export const CodeSettingsView: React.FC<CodeSettingsViewProps> = ({
               value={newPrice}
               onChange={(e) => setNewPrice(formatNominalInput(e.target.value).formatted)}
               placeholder="3.000"
-              className="w-full px-3 py-2 text-sm text-center font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+              className="w-full px-3 py-2 text-sm text-center font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
             />
           </div>
         </div>
@@ -172,7 +172,7 @@ export const CodeSettingsView: React.FC<CodeSettingsViewProps> = ({
           </span>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             Tambah Kode

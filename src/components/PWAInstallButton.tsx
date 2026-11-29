@@ -30,9 +30,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           type="button"
           onClick={() => void handleClick()}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors cursor-pointer"
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
         >
-          <Download className="w-3.5 h-3.5 text-teal-700" />
+          <Download className="w-3.5 h-3.5 text-blue-700" />
           Instal ke Layar Utama
         </button>
       ) : (
@@ -40,9 +40,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           type="button"
           onClick={() => void handleClick()}
           title="Instal aplikasi DIAMOND ke layar utama HP"
-          className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Download className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+          <Download className="w-3.5 h-3.5 text-blue-700 shrink-0" />
           <span className="hidden sm:inline">Instal</span>
         </button>
       )}
@@ -58,7 +58,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Smartphone className="w-4 h-4 text-teal-700" />
+                <Smartphone className="w-4 h-4 text-red-600" />
                 <h3 className="text-base font-semibold text-slate-900">
                   Instal Aplikasi DIAMOND
                 </h3>
@@ -119,7 +119,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 <button
                   type="button"
                   onClick={() => void install().then((ok) => ok && setShowGuide(false))}
-                  className="flex-1 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+                  className="flex-1 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
                 >
                   Instal Sekarang
                 </button>

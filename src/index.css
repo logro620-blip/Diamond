@@ -22,6 +22,11 @@
   select {
     text-align: center;
   }
+
+  ::selection {
+    background-color: #dbeafe;
+    color: #1e3a8a;
+  }
 }
 
 .tabular-nums {
