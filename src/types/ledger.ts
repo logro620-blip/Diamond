@@ -42,13 +42,29 @@ export interface QrisConfig {
   qrImageDataUrl?: string;
 }
 
+export interface CashbookDayEntry {
+  day: number; // 1..31
+  pendapatan?: string;
+  blanja?: string;
+  servis?: string;
+  ket?: string;
+}
+
+export interface CashbookMonth {
+  monthKey: string; // YYYY-MM
+  nb: number;
+  days: CashbookDayEntry[];
+  updatedAt: string;
+}
+
 export interface LedgerState {
   itemConfigs: ItemCodeConfig[];
   members: MemberProfile[];
   sheets: LedgerSheet[];
   activeSheetId: string;
   qrisConfig?: QrisConfig;
+  cashbooks?: Record<string, CashbookMonth>;
 }
 
-export type ActiveTab = 'ledger' | 'payment' | 'members' | 'codes' | 'recap';
+export type ActiveTab = 'ledger' | 'cashbook' | 'payment' | 'members' | 'codes' | 'recap';
 export type RowFilter = 'all' | 'active' | 'paid' | 'unpaid';

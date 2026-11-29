@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   BookOpen,
+  BookText,
   Check,
   CheckCircle2,
   CloudOff,
@@ -35,6 +36,7 @@ import {
 } from 'firebase/auth';
 import {
   ActiveTab,
+  CashbookMonth,
   ItemCodeConfig,
   LedgerRow,
   LedgerSheet,
@@ -67,12 +69,15 @@ import {
   RemoteLedgerConfig,
   SheetIndexEntry,
   deleteSheetInCloud,
+  fetchCashbookOnce,
   fetchLedgerConfigOnce,
   fetchSheetOnce,
   migrateLedgerToCloud,
+  saveCashbookToCloud,
   saveConfigToCloud,
   saveSheetToCloud,
   subscribeAccessRecord,
+  subscribeCashbook,
   subscribeLedgerConfig,
   subscribeSheet,
 } from './lib/ledgerSync';
@@ -83,6 +88,7 @@ import { MembersView } from './components/MembersView';
 import { CodeSettingsView } from './components/CodeSettingsView';
 import { RecapHistoryView } from './components/RecapHistoryView';
 import { PaymentMenuView } from './components/PaymentMenuView';
+import { CashbookView } from './components/CashbookView';
 import { FirebaseAuthModal } from './components/FirebaseAuthModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 
@@ -364,11 +370,17 @@ export default function App() {
     }
   });
 
+  const [selectedCashbookMonth, setSelectedCashbookMonth] = useState<string>(() => {
+    const active = state.sheets.find((s) => s.id === state.activeSheetId) ?? state.sheets[0];
+    return active?.date.slice(0, 7) ?? getLocalTodayDate().slice(0, 7);
+  });
+
   const stateRef = useRef<LedgerState>(state);
   stateRef.current = state;
   const remoteConfigRef = useRef<RemoteLedgerConfig | null>(remoteConfig);
   remoteConfigRef.current = remoteConfig;
   const dirtySheetIdsRef = useRef<Set<string>>(new Set());
+  const dirtyCashbookMonthsRef = useRef<Set<string>>(new Set());
   const dirtyConfigRef = useRef<boolean>(false);
   const flushTimerRef = useRef<number | null>(null);
   const isFlushingRef = useRef<boolean>(false);
@@ -434,8 +446,9 @@ export default function App() {
     if (isFlushingRef.current) return;
 
     const dirtySheets = Array.from(dirtySheetIdsRef.current);
+    const dirtyCashbooks = Array.from(dirtyCashbookMonthsRef.current);
     const configDirty = dirtyConfigRef.current;
-    if (dirtySheets.length === 0 && !configDirty) return;
+    if (dirtySheets.length === 0 && dirtyCashbooks.length === 0 && !configDirty) return;
 
     isFlushingRef.current = true;
     setSyncStatus('syncing');
@@ -528,6 +541,16 @@ export default function App() {
         dirtySheetIdsRef.current.delete(sheetId);
       }
 
+      for (const monthKey of dirtyCashbooks) {
+        const cashbook = currentState.cashbooks?.[monthKey];
+        if (!cashbook) {
+          dirtyCashbookMonthsRef.current.delete(monthKey);
+          continue;
+        }
+        await saveCashbookToCloud(cashbook, user.uid);
+        dirtyCashbookMonthsRef.current.delete(monthKey);
+      }
+
       setSyncStatus('synced');
       setLastSyncedAt(new Date().toISOString());
     } catch (err) {
@@ -535,7 +558,11 @@ export default function App() {
       setSyncError(formatFirestoreErrorMessage(err));
     } finally {
       isFlushingRef.current = false;
-      if (dirtySheetIdsRef.current.size > 0 || dirtyConfigRef.current) {
+      if (
+        dirtySheetIdsRef.current.size > 0 ||
+        dirtyCashbookMonthsRef.current.size > 0 ||
+        dirtyConfigRef.current
+      ) {
         flushTimerRef.current = window.setTimeout(() => {
           void flushCloudWrites();
         }, 600);
@@ -544,10 +571,13 @@ export default function App() {
   }, []);
 
   const scheduleCloudSync = useCallback(
-    (opts: { sheetId?: string; config?: boolean; immediate?: boolean }) => {
+    (opts: { sheetId?: string; cashbookMonth?: string; config?: boolean; immediate?: boolean }) => {
       if (!canWriteCloudRef.current) return;
       if (opts.sheetId) {
         dirtySheetIdsRef.current.add(opts.sheetId);
+      }
+      if (opts.cashbookMonth) {
+        dirtyCashbookMonthsRef.current.add(opts.cashbookMonth);
       }
       if (opts.config) {
         dirtyConfigRef.current = true;
@@ -584,6 +614,7 @@ export default function App() {
         setSyncStatus('offline');
         setSyncError(null);
         dirtySheetIdsRef.current.clear();
+        dirtyCashbookMonthsRef.current.clear();
         dirtyConfigRef.current = false;
       } else {
         setAccessResolved(false);
@@ -779,6 +810,7 @@ export default function App() {
               : prev.qrisConfig,
             sheets: resolvedSheets,
             activeSheetId: nextActiveId,
+            cashbooks: prev.cashbooks,
           };
         });
 
@@ -865,6 +897,60 @@ export default function App() {
     state.activeSheetId,
     syncRetryNonce,
   ]);
+
+  // Real-time listener for the selected monthly cashbook (Buku Kas) & previous month NB lookup
+  useEffect(() => {
+    if (!authReady || (firebaseUser && !accessResolved) || !remoteConfig) return;
+    if (!selectedCashbookMonth) return;
+
+    let cancelled = false;
+    const unsub = subscribeCashbook(
+      selectedCashbookMonth,
+      (remoteCashbook) => {
+        if (cancelled || !remoteCashbook) return;
+        if (dirtyCashbookMonthsRef.current.has(remoteCashbook.monthKey)) return;
+        setState((prev) => ({
+          ...prev,
+          cashbooks: {
+            ...(prev.cashbooks ?? {}),
+            [remoteCashbook.monthKey]: remoteCashbook,
+          },
+        }));
+      },
+      () => {
+        // Ignore non-fatal cashbook listener error if month doc does not exist yet
+      }
+    );
+
+    const [yStr, mStr] = selectedCashbookMonth.split('-');
+    const y = parseInt(yStr, 10);
+    const m = parseInt(mStr, 10);
+    if (!isNaN(y) && !isNaN(m)) {
+      const prevDate = new Date(y, m - 2, 1);
+      const prevKey = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+      if (!dirtyCashbookMonthsRef.current.has(prevKey)) {
+        void fetchCashbookOnce(prevKey)
+          .then((prevCashbook) => {
+            if (cancelled || !prevCashbook || dirtyCashbookMonthsRef.current.has(prevKey)) return;
+            setState((prev) => ({
+              ...prev,
+              cashbooks: {
+                ...(prev.cashbooks ?? {}),
+                [prevKey]: prevCashbook,
+              },
+            }));
+          })
+          .catch(() => {
+            // Optional carry-over lookup
+          });
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [authReady, firebaseUser, accessResolved, remoteConfig, selectedCashbookMonth, syncRetryNonce]);
 
   const openAdminModal = () => {
     setAdminCodeInput('');
@@ -1486,6 +1572,29 @@ export default function App() {
     scheduleCloudSync({ config: true });
   };
 
+  const handleUpdateCashbookMonth = (
+    monthKey: string,
+    updater: (prev: CashbookMonth) => CashbookMonth
+  ) => {
+    if (!isAdmin) return;
+    setState((prev) => {
+      const existing: CashbookMonth = prev.cashbooks?.[monthKey] ?? {
+        monthKey,
+        nb: 0,
+        days: [],
+        updatedAt: new Date().toISOString(),
+      };
+      return {
+        ...prev,
+        cashbooks: {
+          ...(prev.cashbooks ?? {}),
+          [monthKey]: updater(existing),
+        },
+      };
+    });
+    scheduleCloudSync({ cashbookMonth: monthKey });
+  };
+
   // Detect whether localStorage backup or pre-sync STORAGE_KEY contains sheets not yet in Firestore
   const hasLocalOnlySheets = useMemo(() => {
     if (!remoteConfig) return false;
@@ -1711,7 +1820,8 @@ export default function App() {
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: 'ledger', label: 'Lembar Harian', icon: BookOpen },
+    { id: 'ledger', label: 'Buku Kas Harian', icon: BookOpen },
+    { id: 'cashbook', label: 'Buku Kas Bulanan', icon: BookText },
     { id: 'payment', label: 'Pembayaran QRIS / Cash', icon: QrCode },
     { id: 'members', label: 'Daftar Nomor', icon: Users },
     { id: 'codes', label: 'Kode & Harga', icon: SlidersHorizontal },
@@ -1724,12 +1834,12 @@ export default function App() {
         <div className="flex items-center gap-2.5 min-w-0">
           <img
             src="/assets/aistudio/images_a0da85b8.jpg"
-            alt="Logo Buku Harian"
+            alt="Logo DIAMOND"
             referrerPolicy="no-referrer"
             className="w-8 h-8 rounded-lg object-cover shrink-0 border border-blue-200"
           />
           <span className="font-display text-base font-bold tracking-tight text-blue-900 whitespace-nowrap">
-            Buku <span className="text-red-600">Harian</span>
+            DIAMOND
           </span>
         </div>
         <button
@@ -1970,22 +2080,25 @@ export default function App() {
             <div className="flex items-center gap-2 text-sm min-w-0 truncate">
               <img
                 src="/assets/aistudio/images_a0da85b8.jpg"
-                alt="Logo Buku Harian"
+                alt="Logo DIAMOND"
                 referrerPolicy="no-referrer"
                 className={`${isAdmin ? 'lg:hidden' : ''} w-6 h-6 rounded object-cover shrink-0 border border-blue-200`}
               />
-              <span className="font-semibold text-blue-800 whitespace-nowrap">
-                Buku <span className="text-red-600">Harian</span>
+              <span className="font-bold tracking-tight text-blue-900 whitespace-nowrap">
+                DIAMOND
               </span>
-              <span className="text-slate-300">/</span>
-              <span className="font-semibold text-slate-900 truncate">
-                {effectiveTab === 'ledger' &&
-                  `${formatDateIndo(activeSheet.date)} · Hal. ${activeSheet.pageNumber}`}
-                {effectiveTab === 'payment' && 'Pembayaran QRIS / Cash'}
-                {effectiveTab === 'members' && 'Daftar Nomor'}
-                {effectiveTab === 'codes' && 'Kode & Harga'}
-                {effectiveTab === 'recap' && 'Rekap Bulanan'}
-              </span>
+              {effectiveTab !== 'ledger' && (
+                <>
+                  <span className="text-slate-300">/</span>
+                  <span className="font-semibold text-slate-900 truncate">
+                    {effectiveTab === 'cashbook' && 'Buku Kas Bulanan'}
+                    {effectiveTab === 'payment' && 'Pembayaran QRIS / Cash'}
+                    {effectiveTab === 'members' && 'Daftar Nomor'}
+                    {effectiveTab === 'codes' && 'Kode & Harga'}
+                    {effectiveTab === 'recap' && 'Rekap Bulanan'}
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -2153,12 +2266,12 @@ export default function App() {
                 <div className="flex items-center gap-3">
                   <img
                     src="/assets/aistudio/images_a0da85b8.jpg"
-                    alt="Logo Buku Harian"
+                    alt="Logo DIAMOND"
                     referrerPolicy="no-referrer"
                     className="w-10 h-10 rounded-lg object-cover shrink-0"
                   />
                   <div>
-                    <h1 className="text-lg font-bold text-slate-900">Buku Harian</h1>
+                    <h1 className="text-lg font-bold text-slate-900">DIAMOND</h1>
                     <div className="text-sm text-slate-600">
                       Tanggal: {formatDateIndo(activeSheet.date)}
                     </div>
@@ -2202,28 +2315,32 @@ export default function App() {
                         />
                       </label>
                     </>
+                  ) : sortedSheets.length > 1 ? (
+                    <label className="inline-flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm">
+                      <span className="text-xs font-medium text-slate-500">Halaman</span>
+                      <select
+                        value={activeSheet.id}
+                        onChange={(e) =>
+                          setState((prev) => ({
+                            ...prev,
+                            activeSheetId: e.target.value,
+                          }))
+                        }
+                        className="font-mono text-xs sm:text-sm text-slate-900 bg-transparent focus:outline-none cursor-pointer"
+                      >
+                        {sortedSheets.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {formatShortDate(s.date)} · Hal. {s.pageNumber}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   ) : (
-                    sortedSheets.length > 1 && (
-                      <label className="inline-flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm">
-                        <span className="text-xs font-medium text-slate-500">Halaman</span>
-                        <select
-                          value={activeSheet.id}
-                          onChange={(e) =>
-                            setState((prev) => ({
-                              ...prev,
-                              activeSheetId: e.target.value,
-                            }))
-                          }
-                          className="font-mono text-xs sm:text-sm text-slate-900 bg-transparent focus:outline-none cursor-pointer"
-                        >
-                          {sortedSheets.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {formatShortDate(s.date)} · Hal. {s.pageNumber}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )
+                    <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs sm:text-sm text-slate-700 font-medium">
+                      <span>{formatDateIndo(activeSheet.date)}</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-mono tabular-nums">Hal. {activeSheet.pageNumber}</span>
+                    </div>
                   )}
 
                   <div className="inline-flex items-center gap-1 p-1 bg-blue-50/80 border border-blue-100 rounded-lg">
@@ -2511,6 +2628,21 @@ export default function App() {
             </>
           )}
 
+          {isAdmin && effectiveTab === 'cashbook' && (
+            <CashbookView
+              sheets={state.sheets}
+              members={state.members}
+              cashbooks={state.cashbooks ?? {}}
+              selectedMonthKey={selectedCashbookMonth}
+              onChangeMonthKey={setSelectedCashbookMonth}
+              onUpdateCashbookMonth={handleUpdateCashbookMonth}
+              onSelectSheet={(id) => {
+                setState((prev) => ({ ...prev, activeSheetId: id }));
+                setActiveTab('ledger');
+              }}
+            />
+          )}
+
           {isAdmin && effectiveTab === 'payment' && (
             <PaymentMenuView
               activeSheet={activeSheet}
@@ -2554,6 +2686,9 @@ export default function App() {
                 setState(nextState);
                 for (const s of nextState.sheets) {
                   dirtySheetIdsRef.current.add(s.id);
+                }
+                for (const mk of Object.keys(nextState.cashbooks ?? {})) {
+                  dirtyCashbookMonthsRef.current.add(mk);
                 }
                 scheduleCloudSync({ config: true, immediate: true });
               }}

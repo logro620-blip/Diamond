@@ -31,6 +31,10 @@ service cloud.firestore {
       return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
     }
 
+    function isValidMonthKey(m) {
+      return m is string && m.size() == 7 && m.matches('^\\d{4}-\\d{2}$');
+    }
+
     function isBootstrappedAdmin() {
       return isVerified() && request.auth.token.email == 'logro620@gmail.com';
     }
@@ -216,6 +220,48 @@ service cloud.firestore {
         data.updatedBy == request.auth.uid;
     }
 
+    function isValidCashbookDaysList(days) {
+      return days is list &&
+        days.size() <= 31 &&
+        (days.size() == 0 || days[0] is map);
+    }
+
+    function isValidLedgerCashbook(data) {
+      return data.keys().hasAll([
+          'id',
+          'ledgerId',
+          'monthKey',
+          'nb',
+          'days',
+          'createdAt',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ledgerId',
+          'monthKey',
+          'nb',
+          'days',
+          'createdAt',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        isValidMonthKey(data.id) &&
+        isValidId(data.ledgerId) &&
+        data.ledgerId.size() <= 64 &&
+        isValidMonthKey(data.monthKey) &&
+        data.id == data.monthKey &&
+        data.nb is int &&
+        data.nb >= 0 &&
+        data.nb <= 100000000000 &&
+        isValidCashbookDaysList(data.days) &&
+        data.createdAt is timestamp &&
+        data.updatedAt == request.time &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
     // --- Collection: /ledgerAccess/{uid} ---
     match /ledgerAccess/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAuthorizedWriter());
@@ -310,6 +356,48 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
           isValidId(ledgerId) &&
           isValidId(sheetId) &&
+          exists(/databases/$(database)/documents/ledgers/$(ledgerId)) &&
+          isAuthorizedWriter();
+      }
+
+      // --- Subcollection: /ledgers/{ledgerId}/cashbooks/{monthKey} ---
+      match /cashbooks/{monthKey} {
+        allow get: if isValidId(ledgerId) &&
+          isValidMonthKey(monthKey) &&
+          exists(/databases/$(database)/documents/ledgers/$(ledgerId)) && (
+            ledgerId == 'main' ||
+            (isSignedIn() && isAuthorizedReader())
+          );
+        allow list: if false;
+        allow create: if isSignedIn() &&
+          isValidId(ledgerId) &&
+          isValidMonthKey(monthKey) &&
+          isValidLedgerCashbook(incoming()) &&
+          incoming().id == monthKey &&
+          incoming().monthKey == monthKey &&
+          incoming().ledgerId == ledgerId &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/ledgers/$(ledgerId)) &&
+          isAuthorizedWriter();
+        allow update: if isSignedIn() &&
+          isValidId(ledgerId) &&
+          isValidMonthKey(monthKey) &&
+          isValidLedgerCashbook(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().monthKey == existing().monthKey &&
+          incoming().ledgerId == existing().ledgerId &&
+          incoming().createdAt == existing().createdAt &&
+          exists(/databases/$(database)/documents/ledgers/$(ledgerId)) &&
+          isAuthorizedWriter() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'nb',
+            'days',
+            'updatedAt',
+            'updatedBy'
+          ]);
+        allow delete: if isSignedIn() &&
+          isValidId(ledgerId) &&
+          isValidMonthKey(monthKey) &&
           exists(/databases/$(database)/documents/ledgers/$(ledgerId)) &&
           isAuthorizedWriter();
       }

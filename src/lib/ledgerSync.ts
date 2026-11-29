@@ -11,6 +11,8 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import {
+  CashbookDayEntry,
+  CashbookMonth,
   ItemCodeConfig,
   LedgerRow,
   LedgerSheet,
@@ -70,6 +72,14 @@ export function sanitizeDateStr(raw: string): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function sanitizeMonthKey(raw: string): string {
+  if (/^\d{4}-\d{2}$/.test(raw)) return raw;
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
 }
 
 export function sanitizeItemConfigs(configs: ItemCodeConfig[]): ItemCodeConfig[] {
@@ -188,6 +198,78 @@ function normalizeRemoteSheet(data: Record<string, unknown>, docId: string): Led
     pageNote: typeof data.pageNote === 'string' ? data.pageNote : '',
     updatedAt: updatedAtIso,
     rev: Math.max(1, Math.round(Number(data.rev) || 1)),
+  };
+}
+
+export function sanitizeCashbookDays(days: CashbookDayEntry[]): CashbookDayEntry[] {
+  const byDay = new Map<number, CashbookDayEntry>();
+  for (const item of days) {
+    const day = Math.round(Number(item.day));
+    if (!Number.isFinite(day) || day < 1 || day > 31) continue;
+    const entry: CashbookDayEntry = { day };
+    if (typeof item.pendapatan === 'string') {
+      entry.pendapatan = item.pendapatan.slice(0, 60);
+    }
+    if (typeof item.blanja === 'string') {
+      entry.blanja = item.blanja.slice(0, 120);
+    }
+    if (typeof item.servis === 'string') {
+      entry.servis = item.servis.slice(0, 120);
+    }
+    if (typeof item.ket === 'string') {
+      entry.ket = item.ket.slice(0, 200);
+    }
+    if (
+      entry.pendapatan !== undefined ||
+      entry.blanja !== undefined ||
+      entry.servis !== undefined ||
+      entry.ket !== undefined
+    ) {
+      byDay.set(day, entry);
+    }
+  }
+  return Array.from(byDay.values())
+    .sort((a, b) => a.day - b.day)
+    .slice(0, 31);
+}
+
+export function sanitizeCashbookPayload(
+  cashbook: CashbookMonth,
+  uid: string,
+  isNew: boolean
+) {
+  const monthKey = sanitizeMonthKey(cashbook.monthKey);
+  const payload: Record<string, unknown> = {
+    id: monthKey,
+    ledgerId: LEDGER_DOC_ID,
+    monthKey,
+    nb: Math.max(0, Math.min(100_000_000_000, Math.round(Number(cashbook.nb) || 0))),
+    days: sanitizeCashbookDays(cashbook.days ?? []),
+    updatedAt: serverTimestamp(),
+    updatedBy: uid,
+  };
+  if (isNew) {
+    payload.createdAt = serverTimestamp();
+  }
+  return payload;
+}
+
+function normalizeRemoteCashbook(data: Record<string, unknown>, docId: string): CashbookMonth {
+  const updatedAtRaw = data.updatedAt;
+  let updatedAtIso = new Date().toISOString();
+  if (updatedAtRaw instanceof Timestamp) {
+    updatedAtIso = updatedAtRaw.toDate().toISOString();
+  } else if (typeof updatedAtRaw === 'string') {
+    updatedAtIso = updatedAtRaw;
+  }
+
+  return {
+    monthKey: sanitizeMonthKey(String(data.monthKey ?? docId)),
+    nb: Math.max(0, Math.round(Number(data.nb) || 0)),
+    days: Array.isArray(data.days)
+      ? sanitizeCashbookDays(data.days as CashbookDayEntry[])
+      : [],
+    updatedAt: updatedAtIso,
   };
 }
 
@@ -657,5 +739,75 @@ export async function deleteLedgerAccessByUid(targetUid: string): Promise<void> 
     await deleteDoc(doc(db, 'ledgerAccess', safeTarget));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeCashbook(
+  monthKey: string,
+  onData: (cashbook: CashbookMonth | null) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const safeMonth = sanitizeMonthKey(monthKey);
+  const path = `ledgers/${LEDGER_DOC_ID}/cashbooks/${safeMonth}`;
+  const ref = doc(db, 'ledgers', LEDGER_DOC_ID, 'cashbooks', safeMonth);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.metadata.hasPendingWrites) {
+        return;
+      }
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(normalizeRemoteCashbook(snap.data() as Record<string, unknown>, snap.id));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (structuredErr) {
+        onError(structuredErr instanceof Error ? structuredErr : new Error(String(structuredErr)));
+      }
+    }
+  );
+}
+
+export async function fetchCashbookOnce(
+  monthKey: string
+): Promise<CashbookMonth | null> {
+  const safeMonth = sanitizeMonthKey(monthKey);
+  const path = `ledgers/${LEDGER_DOC_ID}/cashbooks/${safeMonth}`;
+  try {
+    const snap = await getDoc(doc(db, 'ledgers', LEDGER_DOC_ID, 'cashbooks', safeMonth));
+    if (!snap.exists()) return null;
+    return normalizeRemoteCashbook(snap.data() as Record<string, unknown>, snap.id);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveCashbookToCloud(
+  cashbook: CashbookMonth,
+  uid: string
+): Promise<void> {
+  const safeMonth = sanitizeMonthKey(cashbook.monthKey);
+  const path = `ledgers/${LEDGER_DOC_ID}/cashbooks/${safeMonth}`;
+  const ref = doc(db, 'ledgers', LEDGER_DOC_ID, 'cashbooks', safeMonth);
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const payload = sanitizeCashbookPayload({ ...cashbook, monthKey: safeMonth }, uid, false);
+      delete payload.id;
+      delete payload.ledgerId;
+      delete payload.monthKey;
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(
+        ref,
+        sanitizeCashbookPayload({ ...cashbook, monthKey: safeMonth }, uid, true)
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }

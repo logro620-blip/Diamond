@@ -196,6 +196,69 @@
         "updatedAt",
         "updatedBy"
       ]
+    },
+    "LedgerCashbook": {
+      "title": "LedgerCashbook",
+      "description": "Monthly cashbook sheet (Buku Kas) tracking NB (opening balance), daily Pendapatan, Total, Blanja, Servis, Sldo, and Ket for days 1-31.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Month key in YYYY-MM format matching the document ID.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "ledgerId": {
+          "type": "string",
+          "description": "Parent ledger document identifier.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "monthKey": {
+          "type": "string",
+          "description": "Calendar month in YYYY-MM format.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "nb": {
+          "type": "number",
+          "description": "Opening balance (NB / Nilai Bawaan) at the start of the month."
+        },
+        "days": {
+          "type": "array",
+          "description": "Up to 31 daily entries for days 1..31."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when this monthly cashbook was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this monthly cashbook was last modified."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin who last modified this monthly cashbook.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "ledgerId",
+        "monthKey",
+        "nb",
+        "days",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
     }
   },
   "firestore": {
@@ -210,6 +273,10 @@
     "/ledgers/{ledgerId}/sheets/{sheetId}": {
       "schema": { "$ref": "#/entities/LedgerSheet" },
       "description": "Daily ledger sheet subcollection storing rows, stock, payments, expenses, and notes."
+    },
+    "/ledgers/{ledgerId}/cashbooks/{monthKey}": {
+      "schema": { "$ref": "#/entities/LedgerCashbook" },
+      "description": "Monthly cashbook (Buku Kas) subcollection storing NB and daily Pendapatan, Blanja, Servis, and Ket entries."
     }
   }
 }

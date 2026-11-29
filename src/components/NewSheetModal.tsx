@@ -70,7 +70,7 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-lg overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
           <h2 id="new-sheet-title" className="text-base font-semibold text-slate-900">
-            Buat Lembar Harian Baru
+            Buat Buku Kas Harian Baru
           </h2>
           <button
             type="button"

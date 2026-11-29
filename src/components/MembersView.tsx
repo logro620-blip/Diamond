@@ -40,7 +40,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
             Daftar Nomor & Nama Baris
           </h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Beri nama atau keterangan pada setiap nomor baris agar mudah dikenali di lembar harian.
+            Beri nama atau keterangan pada setiap nomor baris agar mudah dikenali di buku kas harian.
           </p>
         </div>
 
