@@ -11,7 +11,6 @@ import {
   EyeOff,
   History,
   Lock,
-  Menu,
   Plus,
   Printer,
   QrCode,
@@ -2071,19 +2070,27 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsMobileSidebarOpen(true)}
-                className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100"
+                className="lg:hidden p-1 -ml-1.5 rounded-lg hover:bg-blue-50 active:scale-95 transition-all cursor-pointer shrink-0"
                 aria-label="Buka navigasi"
+                title="Buka menu"
               >
-                <Menu className="w-5 h-5" />
+                <img
+                  src="/assets/aistudio/images_a0da85b8.jpg"
+                  alt="Menu DIAMOND"
+                  referrerPolicy="no-referrer"
+                  className="w-8 h-8 rounded-lg object-cover border border-blue-200"
+                />
               </button>
             )}
             <div className="flex items-center gap-2 text-sm min-w-0 truncate">
-              <img
-                src="/assets/aistudio/images_a0da85b8.jpg"
-                alt="Logo DIAMOND"
-                referrerPolicy="no-referrer"
-                className={`${isAdmin ? 'lg:hidden' : ''} w-6 h-6 rounded object-cover shrink-0 border border-blue-200`}
-              />
+              {!isAdmin && (
+                <img
+                  src="/assets/aistudio/images_a0da85b8.jpg"
+                  alt="Logo DIAMOND"
+                  referrerPolicy="no-referrer"
+                  className="w-6 h-6 rounded object-cover shrink-0 border border-blue-200"
+                />
+              )}
               <span className="font-bold tracking-tight text-blue-900 whitespace-nowrap">
                 DIAMOND
               </span>
