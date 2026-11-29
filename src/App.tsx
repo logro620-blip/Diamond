@@ -6,10 +6,13 @@ import {
   Check,
   CheckCircle2,
   CloudOff,
+  Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   History,
+  Link2,
   Lock,
   Plus,
   Printer,
@@ -19,6 +22,7 @@ import {
   Search,
   Share2,
   SlidersHorizontal,
+  Store,
   Trash2,
   Unlock,
   Users,
@@ -51,6 +55,7 @@ import {
   calculateRowAdditions,
   calculateRowRemaining,
   calculateRowTotal,
+  createEmptyLedgerState,
   formatDateIndo,
   formatRupiah,
   formatShortDate,
@@ -103,6 +108,55 @@ const ADMIN_SESSION_KEY = 'buku-harian-admin-v1';
 const ADMIN_ACCESS_CODE = 'mahfudin';
 const BOOTSTRAPPED_ADMIN_EMAIL = 'logro620@gmail.com';
 
+function sanitizeStoreSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+}
+
+const RAW_STORE_PARAM =
+  typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search).get('toko') ?? ''
+    : '';
+const ISOLATED_STORE_SLUG = sanitizeStoreSlug(RAW_STORE_PARAM);
+const IS_ISOLATED_STORE = ISOLATED_STORE_SLUG.length > 0;
+
+const EFFECTIVE_STORAGE_KEY = IS_ISOLATED_STORE
+  ? `buku-harian-store-${ISOLATED_STORE_SLUG}-v1`
+  : STORAGE_KEY;
+const EFFECTIVE_ROLLOVER_KEY = IS_ISOLATED_STORE
+  ? `buku-harian-store-${ISOLATED_STORE_SLUG}-rollover`
+  : DAILY_ROLLOVER_KEY;
+const EFFECTIVE_MONTHLY_RESET_KEY = IS_ISOLATED_STORE
+  ? `buku-harian-store-${ISOLATED_STORE_SLUG}-monthly-reset`
+  : MONTHLY_RESET_KEY;
+const STORE_NAME_KEY = IS_ISOLATED_STORE
+  ? `buku-harian-store-${ISOLATED_STORE_SLUG}-name`
+  : '';
+
+function formatDefaultStoreName(slug: string): string {
+  if (!slug || slug === 'baru') return 'Toko Baru';
+  return slug
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function loadInitialStoreName(): string {
+  if (!IS_ISOLATED_STORE) return 'DIAMOND';
+  try {
+    const saved = localStorage.getItem(STORE_NAME_KEY);
+    if (saved && saved.trim()) return saved.trim();
+  } catch {
+    // Ignore storage errors
+  }
+  return formatDefaultStoreName(ISOLATED_STORE_SLUG);
+}
+
 function getLocalTodayDate(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -147,7 +201,8 @@ function createBlankSheetForDate(dateStr: string, state: LedgerState): LedgerShe
 
   const esCreamCode =
     state.itemConfigs.find((c) => c.code.toUpperCase() === 'S')?.code ?? 'S';
-  const prevEsCreamStock = sourceSheet?.esCreamStock ?? DEFAULT_ES_CREAM_STOCK;
+  const prevEsCreamStock =
+    sourceSheet?.esCreamStock ?? (IS_ISOLATED_STORE ? 0 : DEFAULT_ES_CREAM_STOCK);
   const prevEsCreamOut = (sourceSheet?.rows ?? []).reduce(
     (sum, r) => sum + (r.quantities[esCreamCode] || 0),
     0
@@ -223,8 +278,8 @@ function applyDailyRollover(currentState: LedgerState): LedgerState {
   const currentMonthKey = today.slice(0, 7);
   const isFirstOfMonth = today.endsWith('-01');
   try {
-    const lastRollover = localStorage.getItem(DAILY_ROLLOVER_KEY);
-    const lastMonthlyReset = localStorage.getItem(MONTHLY_RESET_KEY);
+    const lastRollover = localStorage.getItem(EFFECTIVE_ROLLOVER_KEY);
+    const lastMonthlyReset = localStorage.getItem(EFFECTIVE_MONTHLY_RESET_KEY);
     const needsMonthlyReset = isFirstOfMonth && lastMonthlyReset !== currentMonthKey;
 
     if (lastRollover === today && !needsMonthlyReset) {
@@ -232,9 +287,9 @@ function applyDailyRollover(currentState: LedgerState): LedgerState {
     }
 
     const existingTodaySheet = currentState.sheets.find((s) => s.date === today);
-    localStorage.setItem(DAILY_ROLLOVER_KEY, today);
+    localStorage.setItem(EFFECTIVE_ROLLOVER_KEY, today);
     if (isFirstOfMonth || !lastMonthlyReset) {
-      localStorage.setItem(MONTHLY_RESET_KEY, currentMonthKey);
+      localStorage.setItem(EFFECTIVE_MONTHLY_RESET_KEY, currentMonthKey);
     }
 
     if (existingTodaySheet) {
@@ -257,6 +312,31 @@ function applyDailyRollover(currentState: LedgerState): LedgerState {
 }
 
 function loadInitialState(): LedgerState {
+  if (IS_ISOLATED_STORE) {
+    const storeName = loadInitialStoreName();
+    try {
+      const raw = localStorage.getItem(EFFECTIVE_STORAGE_KEY);
+      if (!raw) {
+        const today = getLocalTodayDate();
+        localStorage.setItem(EFFECTIVE_ROLLOVER_KEY, today);
+        localStorage.setItem(EFFECTIVE_MONTHLY_RESET_KEY, today.slice(0, 7));
+        return createEmptyLedgerState(storeName);
+      }
+      const parsed = JSON.parse(raw) as LedgerState;
+      if (
+        parsed &&
+        Array.isArray(parsed.sheets) &&
+        parsed.sheets.length > 0 &&
+        Array.isArray(parsed.itemConfigs)
+      ) {
+        return applyDailyRollover(parsed);
+      }
+    } catch {
+      // Fallback to fresh isolated blank store
+    }
+    return createEmptyLedgerState(storeName);
+  }
+
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
@@ -360,8 +440,16 @@ export default function App() {
   const [isCloudModalOpen, setIsCloudModalOpen] = useState(false);
   const [syncRetryNonce, setSyncRetryNonce] = useState(0);
   const [authTick, setAuthTick] = useState(0);
-  const [shareFeedback, setShareFeedback] = useState<'idle' | 'copied' | 'shared'>('idle');
+  const [isolatedStoreName, setIsolatedStoreName] = useState<string>(loadInitialStoreName);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [shareStoreSlug, setShareStoreSlug] = useState<string>(() =>
+    IS_ISOLATED_STORE ? ISOLATED_STORE_SLUG : 'baru'
+  );
+  const [shareModalFeedback, setShareModalFeedback] = useState<
+    'idle' | 'copied-empty' | 'shared-empty' | 'copied-current' | 'shared-current'
+  >('idle');
   const [hasLocalBackup, setHasLocalBackup] = useState<boolean>(() => {
+    if (IS_ISOLATED_STORE) return false;
     try {
       return Boolean(localStorage.getItem(LOCAL_BACKUP_KEY) || localStorage.getItem(STORAGE_KEY));
     } catch {
@@ -406,26 +494,31 @@ export default function App() {
     return null;
   }, [firebaseUser, accessRecord, isEmailVerified]);
 
-  // When signed into Firebase, admin editing requires ledgerAccess admin role AND mahfudin unlock
+  // When signed into Firebase, admin editing requires ledgerAccess admin role AND mahfudin unlock.
+  // In isolated store mode (?toko=...), the store runs locally with full editing access and zero cloud connection.
   const isAdmin = useMemo(() => {
+    if (IS_ISOLATED_STORE) return true;
     if (!firebaseUser) {
       return isAdminUnlocked;
     }
     return effectiveRole === 'admin' && isAdminUnlocked;
   }, [firebaseUser, effectiveRole, isAdminUnlocked]);
 
-  const canWriteCloud = Boolean(
-    firebaseUser &&
-      isEmailVerified &&
-      effectiveRole === 'admin' &&
-      isAdmin
-  );
+  const canWriteCloud = IS_ISOLATED_STORE
+    ? false
+    : Boolean(
+        firebaseUser &&
+          isEmailVerified &&
+          effectiveRole === 'admin' &&
+          isAdmin
+      );
   const canWriteCloudRef = useRef(canWriteCloud);
   canWriteCloudRef.current = canWriteCloud;
   const firebaseUserRef = useRef(firebaseUser);
   firebaseUserRef.current = firebaseUser;
 
   const ensureLocalBackupSaved = useCallback(() => {
+    if (IS_ISOLATED_STORE) return;
     try {
       if (!localStorage.getItem(LOCAL_BACKUP_KEY)) {
         const raw = localStorage.getItem(STORAGE_KEY);
@@ -440,6 +533,7 @@ export default function App() {
   }, []);
 
   const flushCloudWrites = useCallback(async () => {
+    if (IS_ISOLATED_STORE) return;
     const user = firebaseUserRef.current;
     if (!user || !canWriteCloudRef.current) return;
     if (isFlushingRef.current) return;
@@ -571,7 +665,7 @@ export default function App() {
 
   const scheduleCloudSync = useCallback(
     (opts: { sheetId?: string; cashbookMonth?: string; config?: boolean; immediate?: boolean }) => {
-      if (!canWriteCloudRef.current) return;
+      if (IS_ISOLATED_STORE || !canWriteCloudRef.current) return;
       if (opts.sheetId) {
         dirtySheetIdsRef.current.add(opts.sheetId);
       }
@@ -598,8 +692,13 @@ export default function App() {
     [flushCloudWrites]
   );
 
-  // Firebase Auth listener
+  // Firebase Auth listener (disabled in isolated store mode)
   useEffect(() => {
+    if (IS_ISOLATED_STORE) {
+      setAuthReady(true);
+      setSyncStatus('offline');
+      return;
+    }
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
@@ -626,7 +725,7 @@ export default function App() {
 
   // Subscribe to ledgerAccess/{uid} when logged in
   useEffect(() => {
-    if (!authReady || !firebaseUser) return;
+    if (IS_ISOLATED_STORE || !authReady || !firebaseUser) return;
     const unsub = subscribeAccessRecord(
       firebaseUser.uid,
       (record) => {
@@ -644,6 +743,7 @@ export default function App() {
 
   // Enforce viewer role lock when Firebase account is viewer/unauthorized
   useEffect(() => {
+    if (IS_ISOLATED_STORE) return;
     if (firebaseUser && accessResolved && effectiveRole !== 'admin') {
       setIsAdminUnlocked(false);
       setActiveTab('ledger');
@@ -652,7 +752,7 @@ export default function App() {
 
   // Subscribe to /ledgers/main config & sheets (public read-only when signed out, full role-aware sync when signed in)
   useEffect(() => {
-    if (!authReady) return;
+    if (IS_ISOLATED_STORE || !authReady) return;
     if (firebaseUser && !accessResolved) return;
 
     if (firebaseUser && effectiveRole === 'admin' && !firebaseUser.emailVerified) {
@@ -847,7 +947,7 @@ export default function App() {
 
   // Real-time listener for the currently active sheet
   useEffect(() => {
-    if (!authReady || (firebaseUser && !accessResolved) || !hasRemoteActiveSheet) return;
+    if (IS_ISOLATED_STORE || !authReady || (firebaseUser && !accessResolved) || !hasRemoteActiveSheet) return;
     const activeId = state.activeSheetId;
     if (!activeId) return;
 
@@ -899,7 +999,7 @@ export default function App() {
 
   // Real-time listener for the selected monthly cashbook (Buku Kas) & previous month NB lookup
   useEffect(() => {
-    if (!authReady || (firebaseUser && !accessResolved) || !remoteConfig) return;
+    if (IS_ISOLATED_STORE || !authReady || (firebaseUser && !accessResolved) || !remoteConfig) return;
     if (!selectedCashbookMonth) return;
 
     let cancelled = false;
@@ -996,9 +1096,14 @@ export default function App() {
     setIsNewSheetOpen(false);
   };
 
-  // Preserve old localStorage (STORAGE_KEY) untouched when signed into Firebase or reading remote public cloud data
+  // Preserve old localStorage (STORAGE_KEY) untouched when signed into Firebase or reading remote public cloud data.
+  // Isolated stores (?toko=...) always save strictly to their own namespaced key.
   useEffect(() => {
     try {
+      if (IS_ISOLATED_STORE) {
+        localStorage.setItem(EFFECTIVE_STORAGE_KEY, JSON.stringify(state));
+        return;
+      }
       const targetKey = firebaseUser || remoteConfig ? CLOUD_CACHE_KEY : STORAGE_KEY;
       localStorage.setItem(targetKey, JSON.stringify(state));
     } catch {
@@ -1006,8 +1111,18 @@ export default function App() {
     }
   }, [state, firebaseUser, remoteConfig]);
 
+  useEffect(() => {
+    if (!IS_ISOLATED_STORE || !STORE_NAME_KEY) return;
+    try {
+      localStorage.setItem(STORE_NAME_KEY, isolatedStoreName);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [isolatedStoreName]);
+
   // Flush pending cloud writes when app moves to background
   useEffect(() => {
+    if (IS_ISOLATED_STORE) return;
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden' && canWriteCloudRef.current) {
         void flushCloudWrites();
@@ -1021,14 +1136,14 @@ export default function App() {
   useEffect(() => {
     const checkDayRollover = () => {
       if (!isAdmin) return;
-      if (firebaseUser && effectiveRole !== 'admin') return;
+      if (!IS_ISOLATED_STORE && firebaseUser && effectiveRole !== 'admin') return;
       const today = getLocalTodayDate();
       const currentMonthKey = today.slice(0, 7);
       try {
         const needsMonthlyReset =
           today.endsWith('-01') &&
-          localStorage.getItem(MONTHLY_RESET_KEY) !== currentMonthKey;
-        if (localStorage.getItem(DAILY_ROLLOVER_KEY) === today && !needsMonthlyReset) {
+          localStorage.getItem(EFFECTIVE_MONTHLY_RESET_KEY) !== currentMonthKey;
+        if (localStorage.getItem(EFFECTIVE_ROLLOVER_KEY) === today && !needsMonthlyReset) {
           return;
         }
       } catch {
@@ -1344,7 +1459,8 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `buku-harian-${sheet.date}-hal-${sheet.pageNumber}.csv`;
+    const prefix = IS_ISOLATED_STORE ? `toko-${ISOLATED_STORE_SLUG}-` : '';
+    a.download = `buku-harian-${prefix}${sheet.date}-hal-${sheet.pageNumber}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1447,6 +1563,22 @@ export default function App() {
 
   const handleResetDemo = () => {
     if (!isAdmin) return;
+    if (IS_ISOLATED_STORE) {
+      const fresh = createEmptyLedgerState(isolatedStoreName);
+      try {
+        const today = getLocalTodayDate();
+        localStorage.setItem(EFFECTIVE_ROLLOVER_KEY, today);
+        localStorage.setItem(EFFECTIVE_MONTHLY_RESET_KEY, today.slice(0, 7));
+      } catch {
+        // Ignore storage errors
+      }
+      setState(fresh);
+      setConfirmReset(false);
+      setActiveTab('ledger');
+      setRowFilter('all');
+      setSearchQuery('');
+      return;
+    }
     setState(INITIAL_LEDGER_STATE);
     setConfirmReset(false);
     setActiveTab('ledger');
@@ -1761,20 +1893,34 @@ export default function App() {
     }
   };
 
-  const handleShareApp = async () => {
-    const shareUrl = window.location.href;
-    const shareTitle = 'DIAMOND — Buku Harian';
-    const shareText = `Buku Harian Kas (${formatDateIndo(activeSheet.date)} · Hal. ${activeSheet.pageNumber})`;
+  const buildEmptyStoreUrl = (slugInput: string): string => {
+    const cleanSlug = sanitizeStoreSlug(slugInput) || 'baru';
+    if (typeof window === 'undefined') return `?toko=${cleanSlug}`;
+    return `${window.location.origin}${window.location.pathname}?toko=${encodeURIComponent(cleanSlug)}`;
+  };
 
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+  const buildCurrentStoreUrl = (): string => {
+    if (typeof window === 'undefined') return '';
+    if (IS_ISOLATED_STORE) return window.location.href;
+    return `${window.location.origin}${window.location.pathname}`;
+  };
+
+  const handleShareOrCopyUrl = async (
+    targetUrl: string,
+    title: string,
+    text: string,
+    kind: 'empty' | 'current',
+    copyOnly = false
+  ) => {
+    if (!copyOnly && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: shareTitle,
-          text: shareText,
-          url: shareUrl,
+          title,
+          text,
+          url: targetUrl,
         });
-        setShareFeedback('shared');
-        window.setTimeout(() => setShareFeedback('idle'), 2000);
+        setShareModalFeedback(kind === 'empty' ? 'shared-empty' : 'shared-current');
+        window.setTimeout(() => setShareModalFeedback('idle'), 2200);
         return;
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') {
@@ -1786,7 +1932,7 @@ export default function App() {
     let copied = false;
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       try {
-        await navigator.clipboard.writeText(shareUrl);
+        await navigator.clipboard.writeText(targetUrl);
         copied = true;
       } catch {
         copied = false;
@@ -1796,7 +1942,7 @@ export default function App() {
     if (!copied) {
       try {
         const input = document.createElement('input');
-        input.value = shareUrl;
+        input.value = targetUrl;
         input.setAttribute('readonly', '');
         input.className = 'fixed opacity-0 pointer-events-none';
         document.body.appendChild(input);
@@ -1809,8 +1955,8 @@ export default function App() {
     }
 
     if (copied) {
-      setShareFeedback('copied');
-      window.setTimeout(() => setShareFeedback('idle'), 2200);
+      setShareModalFeedback(kind === 'empty' ? 'copied-empty' : 'copied-current');
+      window.setTimeout(() => setShareModalFeedback('idle'), 2200);
     }
   };
 
@@ -1850,6 +1996,32 @@ export default function App() {
           <X className="w-4 h-4" />
         </button>
       </div>
+
+      {IS_ISOLATED_STORE && (
+        <div className="px-3 py-2.5 bg-blue-50/70 border-b border-blue-100 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-blue-800">
+            <Store className="w-3.5 h-3.5 shrink-0" />
+            <span>Mode Toko Terpisah (Lokal)</span>
+          </div>
+          <input
+            type="text"
+            value={isolatedStoreName}
+            onChange={(e) => {
+              const nextName = e.target.value;
+              setIsolatedStoreName(nextName);
+              setState((prev) => ({
+                ...prev,
+                qrisConfig: {
+                  ...(prev.qrisConfig ?? DEFAULT_QRIS_CONFIG),
+                  merchantName: nextName.trim() || 'Toko Baru',
+                },
+              }));
+            }}
+            placeholder="Nama toko Anda..."
+            className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-900 bg-white border border-blue-200 rounded-md focus:outline-none focus:border-blue-600"
+          />
+        </div>
+      )}
 
       <nav className="p-3 space-y-1 border-b border-slate-200">
         {navItems.map((item) => {
@@ -1970,69 +2142,73 @@ export default function App() {
       </div>
 
       <div className="p-3 border-t border-slate-200 space-y-1.5">
-        <PWAInstallButton variant="sidebar" />
+        {IS_ISOLATED_STORE ? (
+          <button
+            type="button"
+            onClick={() => window.location.assign(window.location.pathname)}
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+            Buka Toko Utama
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleAdminLogout}
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50/80 border border-red-200/80 hover:bg-red-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            Kunci Mode Admin
+          </button>
+        )}
 
         <button
           type="button"
           onClick={() => {
-            void handleShareApp();
+            setIsMobileSidebarOpen(false);
+            setIsShareModalOpen(true);
           }}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
         >
-          {shareFeedback === 'idle' ? (
-            <>
-              <Share2 className="w-3.5 h-3.5 text-blue-700" />
-              Bagikan Aplikasi
-            </>
+          <Share2 className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+          Bagikan / Tautan Toko
+        </button>
+
+        <PWAInstallButton variant="sidebar" />
+
+        {IS_ISOLATED_STORE &&
+          (confirmReset ? (
+            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+              <div className="text-xs text-slate-700">
+                Kosongkan ulang seluruh data toko ini ke halaman 1?
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleResetDemo}
+                  className="flex-1 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded cursor-pointer"
+                >
+                  Ya, Kosongkan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="flex-1 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            </div>
           ) : (
-            <>
-              <Check className="w-3.5 h-3.5 text-blue-600" />
-              {shareFeedback === 'copied' ? 'Link Tersalin' : 'Dibagikan'}
-            </>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={handleAdminLogout}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50/80 border border-red-200/80 hover:bg-red-100 rounded-lg transition-colors cursor-pointer"
-        >
-          <Lock className="w-3.5 h-3.5" />
-          Kunci Mode Admin
-        </button>
-
-        {confirmReset ? (
-          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
-            <div className="text-xs text-slate-700">
-              Kembalikan ke data contoh awal (Hal. 48)?
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleResetDemo}
-                className="flex-1 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded cursor-pointer"
-              >
-                Ya, Reset
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="flex-1 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded cursor-pointer"
-              >
-                Batal
-              </button>
-            </div>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setConfirmReset(true)}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Muat Ulang Contoh Awal
-          </button>
-        )}
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              Kosongkan Data Toko
+            </button>
+          ))}
       </div>
     </div>
   );
@@ -2094,6 +2270,14 @@ export default function App() {
               <span className="font-bold tracking-tight text-blue-900 whitespace-nowrap">
                 DIAMOND
               </span>
+              {IS_ISOLATED_STORE && (
+                <>
+                  <span className="text-slate-300">/</span>
+                  <span className="font-semibold text-blue-700 truncate">
+                    {isolatedStoreName}
+                  </span>
+                </>
+              )}
               {effectiveTab !== 'ledger' && (
                 <>
                   <span className="text-slate-300">/</span>
@@ -2110,104 +2294,79 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsCloudModalOpen(true)}
-              title="Status Sinkronisasi & Login Firebase"
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                syncStatus === 'synced'
-                  ? 'bg-blue-50 border-blue-200 text-blue-800 hover:bg-blue-100'
-                  : syncStatus === 'syncing' || syncStatus === 'connecting'
-                  ? 'bg-blue-50 border-blue-200 text-blue-800 hover:bg-blue-100'
-                  : syncStatus === 'error' ||
-                    syncStatus === 'unauthorized' ||
-                    syncStatus === 'unverified'
-                  ? 'bg-red-50 border-red-200 text-red-800 hover:bg-red-100'
-                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              {syncStatus === 'synced' && (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                  <span className="hidden md:inline">
-                    {firebaseUser ? 'Cloud Tersinkron' : 'Live Publik'}
-                  </span>
-                </>
-              )}
-              {(syncStatus === 'syncing' || syncStatus === 'connecting') && (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 text-blue-700 animate-spin shrink-0" />
-                  <span className="hidden md:inline">
-                    {syncStatus === 'connecting' ? 'Menghubungkan...' : 'Menyinkronkan...'}
-                  </span>
-                </>
-              )}
-              {syncStatus === 'unverified' && (
-                <>
-                  <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                  <span className="hidden md:inline">Verifikasi Email</span>
-                </>
-              )}
-              {syncStatus === 'unauthorized' && (
-                <>
-                  <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                  <span className="hidden md:inline">Izin Terbatas</span>
-                </>
-              )}
-              {syncStatus === 'error' && (
-                <>
-                  <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                  <span className="hidden md:inline">Gagal Sinkron</span>
-                </>
-              )}
-              {syncStatus === 'offline' && (
-                <>
-                  <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="hidden sm:inline">Login Cloud</span>
-                </>
-              )}
-            </button>
-
-            <PWAInstallButton variant="header" />
-
-            <button
-              type="button"
-              onClick={() => {
-                void handleShareApp();
-              }}
-              title="Bagikan atau salin tautan aplikasi"
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                shareFeedback !== 'idle'
-                  ? 'bg-blue-50 border-blue-200 text-blue-800'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {shareFeedback === 'idle' ? (
-                <>
-                  <Share2 className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-                  <span className="hidden sm:inline">Bagikan</span>
-                </>
-              ) : (
-                <>
-                  <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                  <span className="hidden sm:inline">
-                    {shareFeedback === 'copied' ? 'Tersalin' : 'Dibagikan'}
-                  </span>
-                </>
-              )}
-            </button>
+            {!IS_ISOLATED_STORE && (
+              <button
+                type="button"
+                onClick={() => setIsCloudModalOpen(true)}
+                title="Status Sinkronisasi & Login Firebase"
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  syncStatus === 'synced'
+                    ? 'bg-blue-50 border-blue-200 text-blue-800 hover:bg-blue-100'
+                    : syncStatus === 'syncing' || syncStatus === 'connecting'
+                    ? 'bg-blue-50 border-blue-200 text-blue-800 hover:bg-blue-100'
+                    : syncStatus === 'error' ||
+                      syncStatus === 'unauthorized' ||
+                      syncStatus === 'unverified'
+                    ? 'bg-red-50 border-red-200 text-red-800 hover:bg-red-100'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {syncStatus === 'synced' && (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                    <span className="hidden md:inline">
+                      {firebaseUser ? 'Cloud Tersinkron' : 'Live Publik'}
+                    </span>
+                  </>
+                )}
+                {(syncStatus === 'syncing' || syncStatus === 'connecting') && (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 text-blue-700 animate-spin shrink-0" />
+                    <span className="hidden md:inline">
+                      {syncStatus === 'connecting' ? 'Menghubungkan...' : 'Menyinkronkan...'}
+                    </span>
+                  </>
+                )}
+                {syncStatus === 'unverified' && (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                    <span className="hidden md:inline">Verifikasi Email</span>
+                  </>
+                )}
+                {syncStatus === 'unauthorized' && (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                    <span className="hidden md:inline">Izin Terbatas</span>
+                  </>
+                )}
+                {syncStatus === 'error' && (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                    <span className="hidden md:inline">Gagal Sinkron</span>
+                  </>
+                )}
+                {syncStatus === 'offline' && (
+                  <>
+                    <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="hidden sm:inline">Login Cloud</span>
+                  </>
+                )}
+              </button>
+            )}
 
             {isAdmin ? (
               <>
-                <button
-                  type="button"
-                  onClick={handleAdminLogout}
-                  title="Keluar dari mode admin (ubah ke mode lihat saja)"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Unlock className="w-3.5 h-3.5 text-red-600" />
-                  <span className="hidden sm:inline">Mode Admin</span>
-                </button>
+                {!IS_ISOLATED_STORE && (
+                  <button
+                    type="button"
+                    onClick={handleAdminLogout}
+                    title="Keluar dari mode admin (ubah ke mode lihat saja)"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Unlock className="w-3.5 h-3.5 text-red-600" />
+                    <span className="hidden sm:inline">Mode Admin</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setIsNewSheetOpen(true)}
@@ -2231,7 +2390,7 @@ export default function App() {
         </header>
 
         <main className="print-full flex-1 p-4 sm:p-6 max-w-[1400px] w-full mx-auto space-y-5">
-          {firebaseUser &&
+          {!IS_ISOLATED_STORE && firebaseUser &&
             (syncStatus === 'unverified' ||
               syncStatus === 'unauthorized' ||
               syncStatus === 'error') && (
@@ -2278,7 +2437,9 @@ export default function App() {
                     className="w-10 h-10 rounded-lg object-cover shrink-0"
                   />
                   <div>
-                    <h1 className="text-lg font-bold text-slate-900">DIAMOND</h1>
+                    <h1 className="text-lg font-bold text-slate-900">
+                      {IS_ISOLATED_STORE ? `DIAMOND — ${isolatedStoreName}` : 'DIAMOND'}
+                    </h1>
                     <div className="text-sm text-slate-600">
                       Tanggal: {formatDateIndo(activeSheet.date)}
                     </div>
@@ -2474,7 +2635,7 @@ export default function App() {
                 itemConfigs={state.itemConfigs}
                 members={state.members}
                 monthlyTotals={activeMonthTotals}
-                esCreamStock={activeSheet.esCreamStock ?? DEFAULT_ES_CREAM_STOCK}
+                esCreamStock={activeSheet.esCreamStock ?? (IS_ISOLATED_STORE ? 0 : DEFAULT_ES_CREAM_STOCK)}
                 totalEsCreamOut={activeSheet.rows.reduce((sum, r) => {
                   const sCode =
                     state.itemConfigs.find((c) => c.code.toUpperCase() === 'S')?.code ??
@@ -2800,29 +2961,232 @@ export default function App() {
         </div>
       )}
 
-      <FirebaseAuthModal
-        isOpen={isCloudModalOpen}
-        onClose={() => setIsCloudModalOpen(false)}
-        user={firebaseUser}
-        accessRecord={accessRecord}
-        effectiveRole={effectiveRole}
-        syncStatus={syncStatus}
-        syncError={syncError}
-        lastSyncedAt={lastSyncedAt}
-        localSheetCount={state.sheets.length}
-        cloudSheetCount={remoteConfig?.sheetIndex.length ?? 0}
-        hasLocalOnlySheets={hasLocalOnlySheets}
-        hasLocalBackup={hasLocalBackup}
-        onSignIn={handleFirebaseSignIn}
-        onRegister={handleFirebaseRegister}
-        onResetPassword={handleFirebaseResetPassword}
-        onSendVerification={handleSendVerification}
-        onRefreshUser={handleRefreshUser}
-        onSignOut={handleFirebaseSignOut}
-        onRetrySync={handleRetrySync}
-        onMigrateLocalToCloud={handleMigrateLocalToCloud}
-        onRestoreLocalBackup={handleRestoreLocalBackup}
-      />
+      {isShareModalOpen && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+          onClick={() => setIsShareModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Share2 className="w-4 h-4 text-blue-700" />
+                <h2 className="text-base font-semibold text-slate-900">
+                  Bagikan Aplikasi DIAMOND
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsShareModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+                aria-label="Tutup modal bagikan"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Option 1: Empty Store Link */}
+            <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-xl space-y-3">
+              <div className="flex items-start gap-2.5">
+                <Store className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="text-sm font-semibold text-blue-950">
+                    Tautan Versi Kosong (Untuk Toko / Orang Lain)
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                    Mulai dari halaman 1 kosong (saldo 0, tanpa data contoh). Data tersimpan terpisah di perangkat penerima dan tidak terhubung ke data utama Anda.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="share-store-slug"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Kode Tautan Toko (opsional)
+                </label>
+                <input
+                  id="share-store-slug"
+                  type="text"
+                  value={shareStoreSlug}
+                  onChange={(e) => setShareStoreSlug(e.target.value)}
+                  placeholder="misal: baru, cabang-2, toko-budi"
+                  className="w-full px-3 py-1.5 text-xs font-mono text-slate-900 bg-white border border-blue-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
+              <div className="px-2.5 py-2 bg-white border border-blue-100 rounded-lg font-mono text-[11px] text-slate-700 break-all select-all">
+                {buildEmptyStoreUrl(shareStoreSlug)}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = buildEmptyStoreUrl(shareStoreSlug);
+                    void handleShareOrCopyUrl(
+                      url,
+                      'DIAMOND — Buku Kas Toko Baru',
+                      'Gunakan tautan khusus ini untuk membuka buku kas kosong baru untuk toko Anda:',
+                      'empty'
+                    );
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {shareModalFeedback === 'shared-empty' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      Dibagikan
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-3.5 h-3.5" />
+                      Bagikan Link Kosong
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = buildEmptyStoreUrl(shareStoreSlug);
+                    void handleShareOrCopyUrl(
+                      url,
+                      'DIAMOND — Buku Kas Toko Baru',
+                      'Tautan buku kas kosong baru:',
+                      'empty',
+                      true
+                    );
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-800 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {shareModalFeedback === 'copied-empty' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-blue-600" />
+                      Tersalin
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Salin Link
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const url = buildEmptyStoreUrl(shareStoreSlug);
+                  setIsShareModalOpen(false);
+                  window.location.assign(url);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-slate-500" />
+                Buka Mode Toko Kosong Sekarang
+              </button>
+            </div>
+
+            {/* Option 2: Current Store Link */}
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+              <div className="flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-slate-600 shrink-0" />
+                <div className="text-xs font-semibold text-slate-800">
+                  {IS_ISOLATED_STORE
+                    ? `Tautan Toko Ini (${isolatedStoreName})`
+                    : 'Tautan Toko Utama'}
+                </div>
+              </div>
+              <div className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-mono text-[11px] text-slate-600 break-all select-all">
+                {buildCurrentStoreUrl()}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = buildCurrentStoreUrl();
+                    void handleShareOrCopyUrl(
+                      url,
+                      IS_ISOLATED_STORE ? `DIAMOND — ${isolatedStoreName}` : 'DIAMOND — Buku Harian',
+                      `Buku Harian Kas (${formatDateIndo(activeSheet.date)} · Hal. ${activeSheet.pageNumber})`,
+                      'current'
+                    );
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {shareModalFeedback === 'shared-current' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-blue-600" />
+                      Dibagikan
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-3.5 h-3.5 text-slate-600" />
+                      Bagikan
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = buildCurrentStoreUrl();
+                    void handleShareOrCopyUrl(
+                      url,
+                      IS_ISOLATED_STORE ? `DIAMOND — ${isolatedStoreName}` : 'DIAMOND — Buku Harian',
+                      'Tautan aplikasi DIAMOND',
+                      'current',
+                      true
+                    );
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {shareModalFeedback === 'copied-current' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-blue-600" />
+                      Tersalin
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 text-slate-500" />
+                      Salin Link
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!IS_ISOLATED_STORE && (
+        <FirebaseAuthModal
+          isOpen={isCloudModalOpen}
+          onClose={() => setIsCloudModalOpen(false)}
+          user={firebaseUser}
+          accessRecord={accessRecord}
+          effectiveRole={effectiveRole}
+          syncStatus={syncStatus}
+          syncError={syncError}
+          lastSyncedAt={lastSyncedAt}
+          localSheetCount={state.sheets.length}
+          cloudSheetCount={remoteConfig?.sheetIndex.length ?? 0}
+          hasLocalOnlySheets={hasLocalOnlySheets}
+          hasLocalBackup={hasLocalBackup}
+          onSignIn={handleFirebaseSignIn}
+          onRegister={handleFirebaseRegister}
+          onResetPassword={handleFirebaseResetPassword}
+          onSendVerification={handleSendVerification}
+          onRefreshUser={handleRefreshUser}
+          onSignOut={handleFirebaseSignOut}
+          onRetrySync={handleRetrySync}
+          onMigrateLocalToCloud={handleMigrateLocalToCloud}
+          onRestoreLocalBackup={handleRestoreLocalBackup}
+        />
+      )}
     </div>
   );
 }

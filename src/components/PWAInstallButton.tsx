@@ -30,10 +30,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           type="button"
           onClick={() => void handleClick()}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
         >
-          <Download className="w-3.5 h-3.5 text-blue-700" />
-          Instal ke Layar Utama
+          <Download className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+          Download / Instal Aplikasi
         </button>
       ) : (
         <button

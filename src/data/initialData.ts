@@ -83,6 +83,51 @@ export const INITIAL_LEDGER_STATE: LedgerState = {
   qrisConfig: DEFAULT_QRIS_CONFIG,
 };
 
+export function createEmptyLedgerState(storeName?: string): LedgerState {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const today = `${y}-${m}-${d}`;
+  const cleanStoreName = storeName?.trim() || 'Toko Baru';
+
+  const emptySheet: LedgerSheet = {
+    id: `sheet-${today}-1`,
+    date: today,
+    pageNumber: 1,
+    esCreamStock: 0,
+    rows: Array.from({ length: 27 }, (_, idx) => ({
+      rowNo: idx + 1,
+      quantities: {},
+      saldoAwal: 0,
+      bayar: 0,
+      paymentMethod: 'cash',
+      service: '',
+      belanja: '',
+      catatan: '',
+    })),
+    serviceNote: '',
+    belanjaNote: '',
+    pageNote: '',
+    updatedAt: now.toISOString(),
+  };
+
+  return {
+    itemConfigs: DEFAULT_ITEM_CONFIGS.map((cfg) => ({ ...cfg })),
+    members: Array.from({ length: 27 }, (_, idx) => ({
+      rowNo: idx + 1,
+      name: '',
+    })),
+    sheets: [emptySheet],
+    activeSheetId: emptySheet.id,
+    qrisConfig: {
+      merchantName: cleanStoreName,
+      nmid: '',
+    },
+    cashbooks: {},
+  };
+}
+
 export function calculateRowAdditions(row: LedgerRow, itemConfigs: ItemCodeConfig[]): number {
   return itemConfigs.reduce((sum, cfg) => {
     const qty = row.quantities[cfg.code] || 0;
