@@ -240,7 +240,10 @@ service cloud.firestore {
 
     // --- Collection: /ledgers/{ledgerId} ---
     match /ledgers/{ledgerId} {
-      allow get: if isSignedIn() && isValidId(ledgerId) && isAuthorizedReader();
+      allow get: if isValidId(ledgerId) && (
+        ledgerId == 'main' ||
+        (isSignedIn() && isAuthorizedReader())
+      );
       allow list: if false;
       allow create: if isSignedIn() &&
         isValidId(ledgerId) &&
@@ -267,11 +270,12 @@ service cloud.firestore {
 
       // --- Subcollection: /ledgers/{ledgerId}/sheets/{sheetId} ---
       match /sheets/{sheetId} {
-        allow get: if isSignedIn() &&
-          isValidId(ledgerId) &&
+        allow get: if isValidId(ledgerId) &&
           isValidId(sheetId) &&
-          exists(/databases/$(database)/documents/ledgers/$(ledgerId)) &&
-          isAuthorizedReader();
+          exists(/databases/$(database)/documents/ledgers/$(ledgerId)) && (
+            ledgerId == 'main' ||
+            (isSignedIn() && isAuthorizedReader())
+          );
         allow list: if false;
         allow create: if isSignedIn() &&
           isValidId(ledgerId) &&

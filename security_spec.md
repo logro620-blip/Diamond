@@ -1,8 +1,8 @@
 # Security Specification — DIAMOND / Buku Harian Kas
 
 ## 1. Data Invariants
-1. **Default-Deny Catch-All**: No unauthenticated or unlisted Firestore path may ever be read or written.
-2. **Strict `ledgerAccess` Authorization**: Only users with an active record in `/ledgerAccess/{uid}` (`role` in `['admin', 'viewer']`) or the verified bootstrapped admin (`logro620@gmail.com` with `email_verified == true`) may read ledger documents.
+1. **Default-Deny Catch-All**: No unlisted Firestore path may ever be read or written.
+2. **Public Read-Only Ledger (`main`) & Strict `ledgerAccess` Isolation**: Public visitors may read `/ledgers/main` and `/ledgers/main/sheets/{sheetId}` via direct `get` only (never `list` or non-`main` ledgers). `/ledgerAccess/{uid}` remains strictly private to the owning UID or verified admins.
 3. **Admin-Only Writes & Verified Email**: Only verified admins (`email_verified == true` and either bootstrapped admin or active `role == 'admin'` in `ledgerAccess`) may create, update, or delete ledger sheets, ledger configuration, or access entries.
 4. **No Self-Privilege Escalation**: A non-admin or `viewer` user can never create, modify, or delete their own `/ledgerAccess/{uid}` document or promote themselves to `admin`.
 5. **Relational & Path Integrity**:
@@ -12,12 +12,12 @@
 6. **Zero Query Scraping (`allow list: if false`)**: Direct document lookups (`get`) are used for `ledgerAccess/{uid}`, `ledgers/main`, and `ledgers/main/sheets/{sheetId}` via `sheetIndex`, eliminating collection-wide `list` scraping surfaces.
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Return `PERMISSION_DENIED`)
-1. **Unauthenticated Read**: Anonymous client attempts `get(/ledgers/main)` or `get(/ledgers/main/sheets/sheet-1)` -> Denied.
-2. **Unauthorized Signed-In Read**: Signed-in user NOT present in `/ledgerAccess/{uid}` attempts `get(/ledgers/main)` -> Denied.
-3. **Revoked User Read**: Signed-in user with `/ledgerAccess/{uid}` having `active: false` attempts `get(/ledgers/main)` -> Denied.
+1. **Unauthenticated Write**: Anonymous client attempts `update(/ledgers/main)` or `create(/ledgers/main/sheets/sheet-1)` -> Denied.
+2. **Unauthenticated `ledgerAccess` or List Read**: Anonymous client attempts `get(/ledgerAccess/uid)` or `list(/ledgers/main/sheets)` -> Denied.
+3. **Non-Main Ledger Read by Unauthorized User**: Unauthorized user attempts `get(/ledgers/other-ledger)` -> Denied.
 4. **Viewer Privilege Escalation (Self-Admin Write)**: User with `role: 'viewer'` attempts `update(/ledgerAccess/{uid})` setting `role: 'admin'` -> Denied.
 5. **Viewer Ledger Mutation**: User with `role: 'viewer'` attempts `update(/ledgers/main/sheets/sheet-1)` to change `bayar` -> Denied.
-6. **Email Spoofing Attack**: User with `email: 'logro620@gmail.com'` and `email_verified: false` attempts `get(/ledgers/main)` or `create(/ledgers/main)` -> Denied.
+6. **Email Spoofing Attack**: User with `email: 'logro620@gmail.com'` and `email_verified: false` attempts `create(/ledgers/main)` or `update(/ledgers/main)` -> Denied.
 7. **Unverified Admin Write**: User in `ledgerAccess` with `role: 'admin'` but `email_verified: false` attempts `create` or `update` on `/ledgers/main/sheets/sheet-1` -> Denied.
 8. **Shadow / Ghost Field Injection**: Verified admin attempts `update(/ledgers/main/sheets/sheet-1)` adding undeclared `isHacked: true` -> Denied (`hasOnly` & `affectedKeys().hasOnly`).
 9. **Path Variable ID Poisoning**: Verified admin attempts `create(/ledgers/main/sheets/../../../bad$id)` or 500-char ID -> Denied (`isValidId`).

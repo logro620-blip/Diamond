@@ -19,6 +19,7 @@ import {
   Search,
   Share2,
   SlidersHorizontal,
+  Trash2,
   Unlock,
   Users,
   X,
@@ -82,6 +83,7 @@ import { CodeSettingsView } from './components/CodeSettingsView';
 import { RecapHistoryView } from './components/RecapHistoryView';
 import { PaymentMenuView } from './components/PaymentMenuView';
 import { FirebaseAuthModal } from './components/FirebaseAuthModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
 const STORAGE_KEY = 'buku-harian-ledger-v1';
 const CLOUD_CACHE_KEY = 'buku-harian-cloud-cache-v1';
@@ -290,6 +292,7 @@ export default function App() {
   const [isNewSheetOpen, setIsNewSheetOpen] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmDeleteSheetId, setConfirmDeleteSheetId] = useState<string | null>(null);
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(() => {
     try {
       return localStorage.getItem(ADMIN_SESSION_KEY) === '1';
@@ -579,17 +582,12 @@ export default function App() {
     }
   }, [firebaseUser, accessResolved, effectiveRole]);
 
-  // Subscribe to /ledgers/main config & sheets when authorized
+  // Subscribe to /ledgers/main config & sheets (public read-only when signed out, full role-aware sync when signed in)
   useEffect(() => {
-    if (!firebaseUser || !accessResolved) return;
+    if (!authReady) return;
+    if (firebaseUser && !accessResolved) return;
 
-    if (effectiveRole === null) {
-      setSyncStatus('unauthorized');
-      setSyncError(null);
-      return;
-    }
-
-    if (effectiveRole === 'admin' && !firebaseUser.emailVerified) {
+    if (firebaseUser && effectiveRole === 'admin' && !firebaseUser.emailVerified) {
       setSyncStatus('unverified');
     } else {
       setSyncStatus('connecting');
@@ -603,6 +601,7 @@ export default function App() {
         if (!config) {
           setRemoteConfig(null);
           if (
+            firebaseUser &&
             effectiveRole === 'admin' &&
             firebaseUser.emailVerified &&
             !initialCloudMigrationAttemptedRef.current
@@ -623,12 +622,16 @@ export default function App() {
               setSyncStatus('error');
               setSyncError(formatFirestoreErrorMessage(err));
             }
+          } else if (firebaseUser && effectiveRole === null) {
+            setSyncStatus('unauthorized');
+          } else if (
+            firebaseUser &&
+            effectiveRole === 'admin' &&
+            !firebaseUser.emailVerified
+          ) {
+            setSyncStatus('unverified');
           } else {
-            setSyncStatus(
-              effectiveRole === 'admin' && !firebaseUser.emailVerified
-                ? 'unverified'
-                : 'synced'
-            );
+            setSyncStatus('offline');
           }
           return;
         }
@@ -742,8 +745,10 @@ export default function App() {
         });
 
         setLastSyncedAt(new Date().toISOString());
-        if (effectiveRole === 'admin' && !firebaseUser.emailVerified) {
+        if (firebaseUser && effectiveRole === 'admin' && !firebaseUser.emailVerified) {
           setSyncStatus('unverified');
+        } else if (firebaseUser && effectiveRole === null) {
+          setSyncStatus('unauthorized');
         } else if (
           !fetchError &&
           dirtySheetIdsRef.current.size === 0 &&
@@ -764,7 +769,7 @@ export default function App() {
       cancelled = true;
       unsubConfig();
     };
-  }, [firebaseUser, accessResolved, effectiveRole, syncRetryNonce, ensureLocalBackupSaved]);
+  }, [authReady, firebaseUser, accessResolved, effectiveRole, syncRetryNonce, ensureLocalBackupSaved]);
 
   const hasRemoteActiveSheet = useMemo(() => {
     if (!remoteConfig || !state.activeSheetId) return false;
@@ -773,7 +778,7 @@ export default function App() {
 
   // Real-time listener for the currently active sheet
   useEffect(() => {
-    if (!firebaseUser || !accessResolved || !effectiveRole || !hasRemoteActiveSheet) return;
+    if (!authReady || (firebaseUser && !accessResolved) || !hasRemoteActiveSheet) return;
     const activeId = state.activeSheetId;
     if (!activeId) return;
 
@@ -797,7 +802,8 @@ export default function App() {
         });
         setLastSyncedAt(new Date().toISOString());
         if (
-          !(effectiveRole === 'admin' && !firebaseUser.emailVerified) &&
+          !(firebaseUser && effectiveRole === 'admin' && !firebaseUser.emailVerified) &&
+          !(firebaseUser && effectiveRole === null) &&
           dirtySheetIdsRef.current.size === 0 &&
           !dirtyConfigRef.current
         ) {
@@ -813,6 +819,7 @@ export default function App() {
 
     return () => unsub();
   }, [
+    authReady,
     firebaseUser,
     accessResolved,
     effectiveRole,
@@ -866,15 +873,15 @@ export default function App() {
     setIsNewSheetOpen(false);
   };
 
-  // Preserve old localStorage (STORAGE_KEY) untouched when signed into Firebase; save offline edits to STORAGE_KEY and cloud cache to CLOUD_CACHE_KEY
+  // Preserve old localStorage (STORAGE_KEY) untouched when signed into Firebase or reading remote public cloud data
   useEffect(() => {
     try {
-      const targetKey = firebaseUser ? CLOUD_CACHE_KEY : STORAGE_KEY;
+      const targetKey = firebaseUser || remoteConfig ? CLOUD_CACHE_KEY : STORAGE_KEY;
       localStorage.setItem(targetKey, JSON.stringify(state));
     } catch {
       // Ignore storage quota errors
     }
-  }, [state, firebaseUser]);
+  }, [state, firebaseUser, remoteConfig]);
 
   // Flush pending cloud writes when app moves to background
   useEffect(() => {
@@ -887,10 +894,10 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [flushCloudWrites]);
 
-  // Automatically open a fresh blank sheet when the calendar day changes (and reset Bulanan on the 1st)
+  // Automatically open a fresh blank sheet when the calendar day changes (Admin only; viewers receive sheets via Firestore sync)
   useEffect(() => {
     const checkDayRollover = () => {
-      // Viewers receive daily sheets from Admin via Firestore sync
+      if (!isAdmin) return;
       if (firebaseUser && effectiveRole !== 'admin') return;
       const today = getLocalTodayDate();
       const currentMonthKey = today.slice(0, 7);
@@ -931,7 +938,7 @@ export default function App() {
       window.removeEventListener('focus', checkDayRollover);
       document.removeEventListener('visibilitychange', checkDayRollover);
     };
-  }, [firebaseUser, effectiveRole, scheduleCloudSync]);
+  }, [isAdmin, firebaseUser, effectiveRole, scheduleCloudSync]);
 
   const activeSheet = useMemo(() => {
     return (
@@ -1240,27 +1247,46 @@ export default function App() {
 
   const handleDeleteSheet = (sheetId: string) => {
     if (!isAdmin) return;
-    const remaining = state.sheets.filter((s) => s.id !== sheetId);
+    const remaining = stateRef.current.sheets.filter((s) => s.id !== sheetId);
     if (remaining.length === 0) return;
     const nextActiveId =
-      state.activeSheetId === sheetId ? remaining[0].id : state.activeSheetId;
+      stateRef.current.activeSheetId === sheetId
+        ? remaining[0].id
+        : stateRef.current.activeSheetId;
 
     setState((prev) => ({
       ...prev,
       sheets: prev.sheets.filter((s) => s.id !== sheetId),
       activeSheetId: nextActiveId,
     }));
+    syncedRevsRef.current.delete(sheetId);
 
-    if (canWriteCloud && firebaseUser && remoteConfig) {
+    const activeRemote = remoteConfigRef.current;
+    if (canWriteCloudRef.current && firebaseUserRef.current && activeRemote) {
       dirtySheetIdsRef.current.delete(sheetId);
+      const optimisticNextIndex = activeRemote.sheetIndex.filter((e) => e.id !== sheetId);
+      remoteConfigRef.current = {
+        ...activeRemote,
+        sheetIndex: optimisticNextIndex,
+        activeSheetId: nextActiveId,
+      };
       setSyncStatus('syncing');
       void deleteSheetInCloud(
         sheetId,
-        firebaseUser.uid,
-        remoteConfig.sheetIndex,
+        firebaseUserRef.current.uid,
+        activeRemote.sheetIndex,
         nextActiveId
       )
-        .then(() => {
+        .then((nextIndex) => {
+          if (remoteConfigRef.current) {
+            const updatedConfig = {
+              ...remoteConfigRef.current,
+              sheetIndex: nextIndex,
+              activeSheetId: nextActiveId,
+            };
+            remoteConfigRef.current = updatedConfig;
+            setRemoteConfig(updatedConfig);
+          }
           setSyncStatus('synced');
           setLastSyncedAt(new Date().toISOString());
         })
@@ -1686,37 +1712,84 @@ export default function App() {
         <div className="space-y-1">
           {sortedSheets.map((sheet) => {
             const isSelected = sheet.id === activeSheet.id && activeTab === 'ledger';
+            const isConfirmingDelete = confirmDeleteSheetId === sheet.id;
             return (
-              <button
+              <div
                 key={sheet.id}
-                type="button"
-                onClick={() => {
-                  setState((prev) => ({ ...prev, activeSheetId: sheet.id }));
-                  setActiveTab('ledger');
-                  setIsMobileSidebarOpen(false);
-                  if (canWriteCloudRef.current) {
-                    scheduleCloudSync({ config: true });
-                  }
-                }}
-                className={`w-full text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                className={`w-full rounded-lg border transition-colors ${
                   isSelected
                     ? 'bg-white border-slate-200 text-slate-900 shadow-2xs'
                     : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <div className="text-sm font-medium truncate">
-                  {formatDateIndo(sheet.date)}
+                <div className="flex items-center gap-1 pr-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setState((prev) => ({ ...prev, activeSheetId: sheet.id }));
+                      setActiveTab('ledger');
+                      setIsMobileSidebarOpen(false);
+                      setConfirmDeleteSheetId(null);
+                      if (canWriteCloudRef.current) {
+                        scheduleCloudSync({ config: true });
+                      }
+                    }}
+                    className="flex-1 min-w-0 text-left px-3 py-2 cursor-pointer"
+                  >
+                    <div className="text-sm font-medium truncate">
+                      {formatDateIndo(sheet.date)}
+                    </div>
+                    <div className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                      Hal. {sheet.pageNumber} · {formatShortDate(sheet.date)}
+                    </div>
+                  </button>
+
+                  {sortedSheets.length > 1 && !isConfirmingDelete && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteSheetId(sheet.id);
+                      }}
+                      title={`Hapus Hal. ${sheet.pageNumber}`}
+                      aria-label={`Hapus Hal. ${sheet.pageNumber}`}
+                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
-                <div className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
-                  Hal. {sheet.pageNumber} · {formatShortDate(sheet.date)}
-                </div>
-              </button>
+
+                {sortedSheets.length > 1 && isConfirmingDelete && (
+                  <div className="px-2.5 pb-2 pt-1 flex items-center gap-1.5 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleDeleteSheet(sheet.id);
+                        setConfirmDeleteSheetId(null);
+                      }}
+                      className="flex-1 py-1 text-[11px] font-medium text-white bg-red-600 hover:bg-red-700 rounded cursor-pointer"
+                    >
+                      Hapus Hal. {sheet.pageNumber}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteSheetId(null)}
+                      className="px-2 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                )}
+              </div>
             );
           })}
         </div>
       </div>
 
       <div className="p-3 border-t border-slate-200 space-y-1.5">
+        <PWAInstallButton variant="sidebar" />
+
         <button
           type="button"
           onClick={() => {
@@ -1863,7 +1936,9 @@ export default function App() {
               {syncStatus === 'synced' && (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span className="hidden md:inline">Cloud Tersinkron</span>
+                  <span className="hidden md:inline">
+                    {firebaseUser ? 'Cloud Tersinkron' : 'Live Publik'}
+                  </span>
                 </>
               )}
               {(syncStatus === 'syncing' || syncStatus === 'connecting') && (
@@ -1899,6 +1974,8 @@ export default function App() {
                 </>
               )}
             </button>
+
+            <PWAInstallButton variant="header" />
 
             <button
               type="button"

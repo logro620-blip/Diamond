@@ -21,26 +21,29 @@ export interface DirtyDozenCase {
 export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
   {
     id: 1,
-    name: 'Unauthenticated read of ledgers/main',
-    operation: 'get',
+    name: 'Unauthenticated write attempt on ledgers/main',
+    operation: 'update',
     path: '/ledgers/main',
     auth: null,
+    payload: {
+      activeSheetId: 'hacked',
+    },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 2,
-    name: 'Signed-in user missing from ledgerAccess reads ledgers/main',
+    name: 'Unauthenticated read of private ledgerAccess document',
     operation: 'get',
-    path: '/ledgers/main',
-    auth: { uid: 'stranger-uid-1', email: 'stranger@example.com', email_verified: true },
+    path: '/ledgerAccess/admin-uid-1',
+    auth: null,
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 3,
-    name: 'Deactivated user (active: false) reads sheet',
+    name: 'Unauthorized user attempts to read non-main ledger',
     operation: 'get',
-    path: '/ledgers/main/sheets/sheet-2026-11-27',
-    auth: { uid: 'revoked-uid-1', email: 'revoked@example.com', email_verified: true },
+    path: '/ledgers/other-ledger',
+    auth: { uid: 'stranger-uid-1', email: 'stranger@example.com', email_verified: true },
     expected: 'PERMISSION_DENIED',
   },
   {
@@ -72,10 +75,13 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
   },
   {
     id: 6,
-    name: 'Spoofed unverified bootstrapped admin email',
-    operation: 'get',
+    name: 'Spoofed unverified bootstrapped admin email attempts write',
+    operation: 'update',
     path: '/ledgers/main',
     auth: { uid: 'spoof-uid', email: 'logro620@gmail.com', email_verified: false },
+    payload: {
+      activeSheetId: 'spoofed',
+    },
     expected: 'PERMISSION_DENIED',
   },
   {

@@ -314,9 +314,15 @@ export const FirebaseAuthModal: React.FC<FirebaseAuthModalProps> = ({
 
         {!user ? (
           <div className="space-y-4">
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600 leading-relaxed">
-              Masuk dengan Email & Password proyek Firebase <span className="font-mono font-semibold text-slate-800">buku-harian-kas</span> untuk menyinkronkan data antar HP yang terdaftar di koleksi <span className="font-mono font-semibold text-slate-800">ledgerAccess</span>. Data lokal Anda di perangkat ini tetap aman dan tidak akan dihapus.
-            </div>
+            {syncStatus === 'synced' ? (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900 leading-relaxed">
+                <strong>Mode Lihat Publik Aktif:</strong> Anda sedang melihat isi pembukuan terbaru secara <strong>real-time (hanya lihat)</strong> tanpa perlu login. Masuk dengan akun <strong>Admin</strong> di bawah hanya jika Anda ingin mengedit atau menambah data.
+              </div>
+            ) : (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600 leading-relaxed">
+                Masuk dengan Email & Password proyek Firebase <span className="font-mono font-semibold text-slate-800">buku-harian-kas</span> untuk menyinkronkan & mengedit data sebagai Admin. Data lokal Anda di perangkat ini tetap aman dan tidak akan dihapus.
+              </div>
+            )}
 
             <div className="inline-flex w-full p-1 bg-slate-100 rounded-lg">
               <button
