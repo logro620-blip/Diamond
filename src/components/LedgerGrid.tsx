@@ -267,8 +267,6 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
   let sumTotal = 0;
   let sumBayar = 0;
   let sumSisa = 0;
-  let countCash = 0;
-  let countQris = 0;
 
   for (const row of rows) {
     for (const cfg of itemConfigs) {
@@ -277,13 +275,6 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
     sumSaldoAwal += row.saldoAwal;
     sumTotal += calculateRowTotal(row, itemConfigs);
     sumBayar += row.bayar;
-    if (row.bayar > 0) {
-      if ((row.paymentMethod ?? 'cash') === 'qris') {
-        countQris += 1;
-      } else {
-        countCash += 1;
-      }
-    }
     sumSisa += calculateRowRemaining(row, itemConfigs);
   }
 
@@ -295,7 +286,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
   return (
     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
       <div className="overflow-auto max-h-[82vh] print:max-h-none print:overflow-visible">
-        <table className="w-full border-collapse text-center min-w-[1370px]">
+        <table className="w-full border-collapse text-center min-w-[1260px]">
           <thead className="sticky top-0 z-20 bg-slate-50 shadow-[inset_0_-1px_0_0_#e2e8f0]">
             <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
               <th
@@ -337,12 +328,6 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
               </th>
               <th
                 rowSpan={2}
-                className="py-1.5 px-2 w-28 text-center border-r border-slate-200 bg-slate-50 align-middle"
-              >
-                Metode
-              </th>
-              <th
-                rowSpan={2}
                 className="py-1.5 px-3 w-36 min-w-[125px] text-center border-r border-slate-200 bg-slate-50 align-middle"
               >
                 Sisa Akhir
@@ -371,7 +356,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
             {rows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={itemConfigs.length + 9}
+                  colSpan={itemConfigs.length + 8}
                   className="py-12 text-center text-sm text-slate-500"
                 >
                   Tidak ada baris yang cocok dengan filter pencarian.
@@ -514,64 +499,6 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                           </button>
                         )}
                       </div>
-                    </td>
-
-                    {/* Payment Method: Cash / QRIS */}
-                    <td className="px-1.5 py-0.5 text-center border-r border-slate-200">
-                      {!isAdmin ? (
-                        row.bayar > 0 ? (
-                          <span
-                            className={`text-[11px] font-medium ${
-                              row.paymentMethod === 'qris' ? 'text-teal-700' : 'text-slate-700'
-                            }`}
-                          >
-                            {row.paymentMethod === 'qris' ? 'QRIS' : 'Cash'}
-                          </span>
-                        ) : (
-                          <span className="text-slate-300">-</span>
-                        )
-                      ) : (
-                        <div
-                          className={`inline-flex items-center gap-0.5 p-0.5 bg-slate-100 rounded transition-opacity ${
-                            row.bayar > 0
-                              ? 'opacity-100'
-                              : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateRow(row.rowNo, (prev) => ({
-                                ...prev,
-                                paymentMethod: 'cash',
-                              }))
-                            }
-                            className={`px-1.5 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer ${
-                              (row.paymentMethod ?? 'cash') === 'cash'
-                                ? 'bg-white text-slate-900 shadow-2xs'
-                                : 'text-slate-500 hover:text-slate-900'
-                            }`}
-                          >
-                            Cash
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onUpdateRow(row.rowNo, (prev) => ({
-                                ...prev,
-                                paymentMethod: 'qris',
-                              }))
-                            }
-                            className={`px-1.5 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer ${
-                              row.paymentMethod === 'qris'
-                                ? 'bg-white text-teal-700 shadow-2xs'
-                                : 'text-slate-500 hover:text-slate-900'
-                            }`}
-                          >
-                            QRIS
-                          </button>
-                        </div>
-                      )}
                     </td>
 
                     {/* Remaining balance + text status */}
@@ -730,9 +657,6 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
               <td className="py-2.5 px-3 text-center border-r border-slate-200 text-teal-700">
                 {formatRupiah(sumBayar)}
               </td>
-              <td className="py-2.5 px-2 text-center border-r border-slate-200 font-sans text-[11px] font-normal text-slate-500 whitespace-nowrap">
-                {countCash}C / {countQris}Q
-              </td>
               <td className="py-2.5 px-3 text-center border-r border-slate-200 text-slate-800">
                 {formatRupiah(sumSisa)}
               </td>
@@ -843,9 +767,6 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                   {esCreamStock - totalEsCreamOut}
                 </span>
               </td>
-              <td className="py-2 px-2 text-center border-r border-slate-200 text-slate-300 font-normal">
-                -
-              </td>
               <td className="py-2 px-3 text-center border-r border-slate-200 text-slate-300 font-normal">
                 -
               </td>
@@ -894,9 +815,6 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                 >
                   {formatRupiah(monthlyTotals.totalPaid)}
                 </td>
-                <td className="py-2.5 px-2 text-center border-r border-slate-200 font-sans text-[11px] font-normal text-slate-600 whitespace-nowrap">
-                  {monthlyTotals.sheetCount} hal
-                </td>
                 <td className="py-2.5 px-3 text-center border-r border-slate-200 text-slate-400 font-normal">
                   -
                 </td>
@@ -907,7 +825,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                   -
                 </td>
                 <td className="py-2.5 px-3 text-center font-sans text-xs font-medium text-teal-800 whitespace-nowrap">
-                  Total {monthlyTotals.monthLabel}
+                  Total {monthlyTotals.monthLabel} ({monthlyTotals.sheetCount} hal)
                 </td>
               </tr>
             )}
