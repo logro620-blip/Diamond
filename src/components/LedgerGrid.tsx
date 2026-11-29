@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Check } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { ItemCodeConfig, LedgerRow, MemberProfile } from '../types/ledger';
 import {
   calculateRowAdditions,
@@ -32,7 +32,6 @@ interface LedgerGridProps {
   isAdmin: boolean;
   onUpdateEsCreamStock: (stock: number) => void;
   onUpdateRow: (rowNo: number, updater: (prev: LedgerRow) => LedgerRow) => void;
-  onAddRow: () => void;
 }
 
 function summarizeNoteColumn(
@@ -222,7 +221,6 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
   isAdmin,
   onUpdateEsCreamStock,
   onUpdateRow,
-  onAddRow,
 }) => {
   const memberMap = new Map<number, MemberProfile>();
   for (const m of members) {
@@ -845,16 +843,8 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
       </div>
 
       {isAdmin && (
-        <div className="no-print border-t border-slate-200 bg-slate-50/50 px-4 py-2.5 flex items-center justify-between gap-4">
-          <button
-            type="button"
-            onClick={onAddRow}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-blue-700 py-1 px-2 rounded-md hover:bg-blue-50 transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Tambah Baris #{rows.length > 0 ? Math.max(...rows.map((r) => r.rowNo)) + 1 : 1}
-          </button>
-          <div className="text-xs text-slate-500 hidden sm:block">
+        <div className="no-print border-t border-slate-200 bg-slate-50/50 px-4 py-2.5 hidden sm:flex items-center justify-end">
+          <div className="text-xs text-slate-500">
             Tips: Gunakan tombol panah atas/bawah atau Enter untuk pindah baris cepat. Ketik <span className="font-mono text-slate-700">95rb</span> untuk Rp 95.000.
           </div>
         </div>

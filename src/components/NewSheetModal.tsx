@@ -44,7 +44,7 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
     Boolean(previousSheet)
   );
   const [rowCount, setRowCount] = useState<number>(
-    previousSheet ? Math.max(27, previousSheet.rows.length) : 27
+    previousSheet ? Math.max(1, previousSheet.rows.length) : 27
   );
 
   if (!isOpen) return null;

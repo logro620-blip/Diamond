@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Search } from 'lucide-react';
+import { Minus, Plus, Search } from 'lucide-react';
 import { ItemCodeConfig, LedgerSheet, MemberProfile } from '../types/ledger';
 import { calculateRowRemaining, calculateRowTotal, formatRupiah } from '../data/initialData';
 
@@ -8,8 +8,11 @@ interface MembersViewProps {
   activeSheet: LedgerSheet;
   itemConfigs: ItemCodeConfig[];
   onUpdateMember: (rowNo: number, updates: Partial<MemberProfile>) => void;
-  onAddMemberRow: () => void;
+  onAddMemberRow: (afterRowNo?: number) => void;
+  onRemoveMemberRow: (rowNo: number) => void;
 }
+
+type NumberEditMode = 'idle' | 'add' | 'remove';
 
 export const MembersView: React.FC<MembersViewProps> = ({
   members,
@@ -17,12 +20,15 @@ export const MembersView: React.FC<MembersViewProps> = ({
   itemConfigs,
   onUpdateMember,
   onAddMemberRow,
+  onRemoveMemberRow,
 }) => {
   const [query, setQuery] = useState('');
+  const [editMode, setEditMode] = useState<NumberEditMode>('idle');
 
   const rowMap = new Map(activeSheet.rows.map((r) => [r.rowNo, r]));
+  const sortedMembers = [...members].sort((a, b) => a.rowNo - b.rowNo);
 
-  const filtered = members.filter((m) => {
+  const filtered = sortedMembers.filter((m) => {
     if (!query.trim()) return true;
     const q = query.toLowerCase();
     return (
@@ -32,9 +38,14 @@ export const MembersView: React.FC<MembersViewProps> = ({
     );
   });
 
+  const nextLastRowNo =
+    sortedMembers.length > 0
+      ? Math.max(...sortedMembers.map((m) => m.rowNo)) + 1
+      : 1;
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">
             Daftar Nomor & Nama Baris
@@ -44,7 +55,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -52,26 +63,81 @@ export const MembersView: React.FC<MembersViewProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Cari nomor atau nama..."
-              className="px-9 py-2 text-sm text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 w-56"
+              className="px-9 py-2 text-sm text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 w-52 sm:w-56"
             />
           </div>
-          <button
-            type="button"
-            onClick={onAddMemberRow}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Tambah Nomor
-          </button>
+
+          <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg shrink-0">
+            <span className="hidden sm:inline px-2 text-xs font-medium text-slate-500 whitespace-nowrap">
+              Tambah / Kurangi Nomor
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setEditMode((prev) => (prev === 'add' ? 'idle' : 'add'))
+              }
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                editMode === 'add'
+                  ? 'bg-blue-700 text-white shadow-2xs'
+                  : 'text-blue-700 bg-blue-50 hover:bg-blue-100'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              Tambah
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setEditMode((prev) => (prev === 'remove' ? 'idle' : 'remove'))
+              }
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                editMode === 'remove'
+                  ? 'bg-red-600 text-white shadow-2xs'
+                  : 'text-red-700 bg-red-50 hover:bg-red-100'
+              }`}
+            >
+              <Minus className="w-3.5 h-3.5 shrink-0" />
+              Kurangi
+            </button>
+          </div>
         </div>
       </div>
+
+      {editMode !== 'idle' && (
+        <div
+          className={`px-3.5 py-2 rounded-lg border text-xs flex items-center justify-between gap-3 ${
+            editMode === 'add'
+              ? 'bg-blue-50 border-blue-200 text-blue-900'
+              : 'bg-red-50 border-red-200 text-red-900'
+          }`}
+        >
+          <span>
+            {editMode === 'add'
+              ? 'Mode Tambah aktif: tekan ikon + pada kolom nomor untuk menyisipkan nomor baru.'
+              : 'Mode Kurangi aktif: tekan ikon - pada nomor yang ingin dihapus.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setEditMode('idle')}
+            className="font-semibold underline whitespace-nowrap cursor-pointer"
+          >
+            Selesai
+          </button>
+        </div>
+      )}
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-center">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
-                <th className="py-2.5 px-4 w-20 text-center border-r border-slate-200">No.</th>
+                <th
+                  className={`py-2.5 px-3 text-center border-r border-slate-200 ${
+                    editMode !== 'idle' ? 'w-28' : 'w-20'
+                  }`}
+                >
+                  No.
+                </th>
                 <th className="py-2.5 px-4 w-64 text-center border-r border-slate-200">
                   Nama / Identitas Baris
                 </th>
@@ -94,8 +160,32 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
                 return (
                   <tr key={member.rowNo} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-2 px-4 text-center font-mono text-sm font-bold text-slate-900 tabular-nums border-r border-slate-200">
-                      #{member.rowNo}
+                    <td className="py-2 px-2.5 text-center font-mono text-sm font-bold text-slate-900 tabular-nums border-r border-slate-200">
+                      <div className="inline-flex items-center justify-center gap-1.5">
+                        {editMode === 'add' && (
+                          <button
+                            type="button"
+                            onClick={() => onAddMemberRow(member.rowNo)}
+                            title={`Tambah nomor baru setelah #${member.rowNo}`}
+                            aria-label={`Tambah nomor setelah #${member.rowNo}`}
+                            className="w-6 h-6 inline-flex items-center justify-center rounded-md bg-blue-100 text-blue-700 hover:bg-blue-700 hover:text-white transition-colors shrink-0 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {editMode === 'remove' && sortedMembers.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveMemberRow(member.rowNo)}
+                            title={`Kurangi / hapus nomor #${member.rowNo}`}
+                            aria-label={`Hapus nomor #${member.rowNo}`}
+                            className="w-6 h-6 inline-flex items-center justify-center rounded-md bg-red-100 text-red-700 hover:bg-red-600 hover:text-white transition-colors shrink-0 cursor-pointer"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <span>#{member.rowNo}</span>
+                      </div>
                     </td>
                     <td className="p-1 border-r border-slate-200">
                       <input
@@ -141,6 +231,19 @@ export const MembersView: React.FC<MembersViewProps> = ({
             </tbody>
           </table>
         </div>
+
+        {editMode === 'add' && (
+          <div className="p-2.5 bg-slate-50 border-t border-slate-200 flex justify-center">
+            <button
+              type="button"
+              onClick={() => onAddMemberRow()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Tambah Nomor Baru (#{nextLastRowNo})
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

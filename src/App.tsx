@@ -203,7 +203,7 @@ function createBlankSheetForDate(dateStr: string, state: LedgerState): LedgerShe
     state.members.length > 0
       ? Math.max(...state.members.map((m) => m.rowNo))
       : 27;
-  const rowCount = Math.max(27, maxMemberRow, maxSourceRow);
+  const rowCount = Math.max(1, maxMemberRow, maxSourceRow);
 
   const esCreamCode =
     state.itemConfigs.find((c) => c.code.toUpperCase() === 'S')?.code ?? 'S';
@@ -1295,8 +1295,46 @@ export default function App() {
     scheduleCloudSync({ sheetId: targetSheetId });
   };
 
-  const handleAddRow = () => {
+  const handleAddRow = (afterRowNo?: number) => {
     if (!isAdmin) return;
+    if (typeof afterRowNo === 'number') {
+      const insertedNo = afterRowNo + 1;
+      setState((prev) => ({
+        ...prev,
+        members: [
+          ...prev.members.map((m) =>
+            m.rowNo > afterRowNo ? { ...m, rowNo: m.rowNo + 1 } : m
+          ),
+          { rowNo: insertedNo, name: '' },
+        ].sort((a, b) => a.rowNo - b.rowNo),
+        sheets: prev.sheets.map((s) =>
+          s.id === activeSheet.id
+            ? {
+                ...s,
+                rows: [
+                  ...s.rows.map((r) =>
+                    r.rowNo > afterRowNo ? { ...r, rowNo: r.rowNo + 1 } : r
+                  ),
+                  {
+                    rowNo: insertedNo,
+                    quantities: {},
+                    saldoAwal: 0,
+                    bayar: 0,
+                    paymentMethod: 'cash' as const,
+                    service: '',
+                    belanja: '',
+                    catatan: '',
+                  },
+                ].sort((a, b) => a.rowNo - b.rowNo),
+                updatedAt: new Date().toISOString(),
+              }
+            : s
+        ),
+      }));
+      scheduleCloudSync({ sheetId: activeSheet.id, config: true });
+      return;
+    }
+
     const maxSheetRow =
       activeSheet.rows.length > 0
         ? Math.max(...activeSheet.rows.map((r) => r.rowNo))
@@ -1311,7 +1349,9 @@ export default function App() {
       ...prev,
       members: prev.members.some((m) => m.rowNo === nextNo)
         ? prev.members
-        : [...prev.members, { rowNo: nextNo, name: '' }],
+        : [...prev.members, { rowNo: nextNo, name: '' }].sort(
+            (a, b) => a.rowNo - b.rowNo
+          ),
       sheets: prev.sheets.map((s) =>
         s.id === activeSheet.id
           ? {
@@ -1323,11 +1363,38 @@ export default function App() {
                   quantities: {},
                   saldoAwal: 0,
                   bayar: 0,
+                  paymentMethod: 'cash' as const,
                   service: '',
                   belanja: '',
                   catatan: '',
                 },
-              ],
+              ].sort((a, b) => a.rowNo - b.rowNo),
+              updatedAt: new Date().toISOString(),
+            }
+          : s
+      ),
+    }));
+    scheduleCloudSync({ sheetId: activeSheet.id, config: true });
+  };
+
+  const handleRemoveRow = (rowNo: number) => {
+    if (!isAdmin) return;
+    if (stateRef.current.members.length <= 1) return;
+
+    setState((prev) => ({
+      ...prev,
+      members: prev.members
+        .filter((m) => m.rowNo !== rowNo)
+        .map((m) => (m.rowNo > rowNo ? { ...m, rowNo: m.rowNo - 1 } : m))
+        .sort((a, b) => a.rowNo - b.rowNo),
+      sheets: prev.sheets.map((s) =>
+        s.id === activeSheet.id
+          ? {
+              ...s,
+              rows: s.rows
+                .filter((r) => r.rowNo !== rowNo)
+                .map((r) => (r.rowNo > rowNo ? { ...r, rowNo: r.rowNo - 1 } : r))
+                .sort((a, b) => a.rowNo - b.rowNo),
               updatedAt: new Date().toISOString(),
             }
           : s
@@ -2574,7 +2641,6 @@ export default function App() {
                   updateActiveSheet((s) => ({ ...s, esCreamStock: stock }))
                 }
                 onUpdateRow={handleUpdateRow}
-                onAddRow={handleAddRow}
               />
 
               {/* Bottom Breakdown & Page Notes (Admin only) */}
@@ -2756,6 +2822,7 @@ export default function App() {
               itemConfigs={state.itemConfigs}
               onUpdateMember={handleUpdateMember}
               onAddMemberRow={handleAddRow}
+              onRemoveMemberRow={handleRemoveRow}
             />
           )}
 
