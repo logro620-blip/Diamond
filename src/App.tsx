@@ -105,6 +105,7 @@ const DAILY_ROLLOVER_KEY = 'buku-harian-last-rollover-date';
 const MONTHLY_RESET_KEY = 'buku-harian-monthly-reset-v1';
 const ADMIN_SESSION_KEY = 'buku-harian-admin-v1';
 const ADMIN_ACCESS_CODE = 'mahfudin';
+const ISOLATED_ADMIN_ACCESS_CODE = 'diamondfair';
 const BOOTSTRAPPED_ADMIN_EMAIL = 'logro620@gmail.com';
 
 function sanitizeStoreSlug(raw: string): string {
@@ -135,6 +136,12 @@ const EFFECTIVE_MONTHLY_RESET_KEY = IS_ISOLATED_STORE
 const STORE_NAME_KEY = IS_ISOLATED_STORE
   ? `buku-harian-store-${ISOLATED_STORE_SLUG}-name`
   : '';
+const EFFECTIVE_ADMIN_SESSION_KEY = IS_ISOLATED_STORE
+  ? `buku-harian-store-${ISOLATED_STORE_SLUG}-admin-v1`
+  : ADMIN_SESSION_KEY;
+const EFFECTIVE_ADMIN_CODE = IS_ISOLATED_STORE
+  ? ISOLATED_ADMIN_ACCESS_CODE
+  : ADMIN_ACCESS_CODE;
 
 function formatDefaultStoreName(slug: string): string {
   if (!slug || slug === 'baru') return 'Toko Baru';
@@ -416,7 +423,7 @@ export default function App() {
   const [confirmDeleteSheetId, setConfirmDeleteSheetId] = useState<string | null>(null);
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(ADMIN_SESSION_KEY) === '1';
+      return localStorage.getItem(EFFECTIVE_ADMIN_SESSION_KEY) === '1';
     } catch {
       return false;
     }
@@ -493,9 +500,9 @@ export default function App() {
   }, [firebaseUser, accessRecord, isEmailVerified]);
 
   // When signed into Firebase, admin editing requires ledgerAccess admin role AND mahfudin unlock.
-  // In isolated store mode (?toko=...), the store runs locally with full editing access and zero cloud connection.
+  // In isolated store mode (?toko=...), admin editing is unlocked separately using the 'diamondfair' code.
   const isAdmin = useMemo(() => {
-    if (IS_ISOLATED_STORE) return true;
+    if (IS_ISOLATED_STORE) return isAdminUnlocked;
     if (!firebaseUser) {
       return isAdminUnlocked;
     }
@@ -1058,7 +1065,7 @@ export default function App() {
 
   const handleAdminLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (firebaseUser && effectiveRole !== 'admin') {
+    if (!IS_ISOLATED_STORE && firebaseUser && effectiveRole !== 'admin') {
       setAdminCodeError(
         effectiveRole === 'viewer'
           ? 'Akun Firebase Anda berstatus Viewer di ledgerAccess. Hanya role admin yang dapat mengedit.'
@@ -1066,10 +1073,10 @@ export default function App() {
       );
       return;
     }
-    if (adminCodeInput.trim().toLowerCase() === ADMIN_ACCESS_CODE) {
+    if (adminCodeInput.trim().toLowerCase() === EFFECTIVE_ADMIN_CODE) {
       setIsAdminUnlocked(true);
       try {
-        localStorage.setItem(ADMIN_SESSION_KEY, '1');
+        localStorage.setItem(EFFECTIVE_ADMIN_SESSION_KEY, '1');
       } catch {
         // Ignore storage errors
       }
@@ -1084,7 +1091,7 @@ export default function App() {
   const handleAdminLogout = () => {
     setIsAdminUnlocked(false);
     try {
-      localStorage.removeItem(ADMIN_SESSION_KEY);
+      localStorage.removeItem(EFFECTIVE_ADMIN_SESSION_KEY);
     } catch {
       // Ignore storage errors
     }
@@ -2109,16 +2116,14 @@ export default function App() {
       </div>
 
       <div className="p-3 border-t border-slate-200 space-y-1.5">
-        {!IS_ISOLATED_STORE && (
-          <button
-            type="button"
-            onClick={handleAdminLogout}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50/80 border border-red-200/80 hover:bg-red-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Lock className="w-3.5 h-3.5 shrink-0" />
-            Kunci Mode Admin
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={handleAdminLogout}
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50/80 border border-red-200/80 hover:bg-red-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+          Kunci Mode Admin
+        </button>
 
         <button
           type="button"
@@ -2280,17 +2285,15 @@ export default function App() {
 
             {isAdmin ? (
               <>
-                {!IS_ISOLATED_STORE && (
-                  <button
-                    type="button"
-                    onClick={handleAdminLogout}
-                    title="Keluar dari mode admin (ubah ke mode lihat saja)"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Unlock className="w-3.5 h-3.5 text-red-600" />
-                    <span className="hidden sm:inline">Mode Admin</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={handleAdminLogout}
+                  title="Keluar dari mode admin (ubah ke mode lihat saja)"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Unlock className="w-3.5 h-3.5 text-red-600" />
+                  <span className="hidden sm:inline">Mode Admin</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setIsNewSheetOpen(true)}
