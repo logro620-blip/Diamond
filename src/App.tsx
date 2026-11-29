@@ -18,7 +18,6 @@ import {
   Printer,
   QrCode,
   RefreshCw,
-  RotateCcw,
   Search,
   Share2,
   SlidersHorizontal,
@@ -414,7 +413,6 @@ export default function App() {
   const [rowFilter, setRowFilter] = useState<RowFilter>('all');
   const [isNewSheetOpen, setIsNewSheetOpen] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
   const [confirmDeleteSheetId, setConfirmDeleteSheetId] = useState<string | null>(null);
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(() => {
     try {
@@ -1092,7 +1090,6 @@ export default function App() {
     }
     setActiveTab('ledger');
     setIsMobileSidebarOpen(false);
-    setConfirmReset(false);
     setIsNewSheetOpen(false);
   };
 
@@ -1559,36 +1556,6 @@ export default function App() {
           setSyncError(formatFirestoreErrorMessage(err));
         });
     }
-  };
-
-  const handleResetDemo = () => {
-    if (!isAdmin) return;
-    if (IS_ISOLATED_STORE) {
-      const fresh = createEmptyLedgerState(isolatedStoreName);
-      try {
-        const today = getLocalTodayDate();
-        localStorage.setItem(EFFECTIVE_ROLLOVER_KEY, today);
-        localStorage.setItem(EFFECTIVE_MONTHLY_RESET_KEY, today.slice(0, 7));
-      } catch {
-        // Ignore storage errors
-      }
-      setState(fresh);
-      setConfirmReset(false);
-      setActiveTab('ledger');
-      setRowFilter('all');
-      setSearchQuery('');
-      return;
-    }
-    setState(INITIAL_LEDGER_STATE);
-    setConfirmReset(false);
-    setActiveTab('ledger');
-    setRowFilter('all');
-    setSearchQuery('');
-    scheduleCloudSync({
-      sheetId: INITIAL_LEDGER_STATE.activeSheetId,
-      config: true,
-      immediate: true,
-    });
   };
 
   // Breakdown by item code for active sheet
@@ -2142,16 +2109,7 @@ export default function App() {
       </div>
 
       <div className="p-3 border-t border-slate-200 space-y-1.5">
-        {IS_ISOLATED_STORE ? (
-          <button
-            type="button"
-            onClick={() => window.location.assign(window.location.pathname)}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-            Buka Toko Utama
-          </button>
-        ) : (
+        {!IS_ISOLATED_STORE && (
           <button
             type="button"
             onClick={handleAdminLogout}
@@ -2175,40 +2133,6 @@ export default function App() {
         </button>
 
         <PWAInstallButton variant="sidebar" />
-
-        {IS_ISOLATED_STORE &&
-          (confirmReset ? (
-            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
-              <div className="text-xs text-slate-700">
-                Kosongkan ulang seluruh data toko ini ke halaman 1?
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleResetDemo}
-                  className="flex-1 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded cursor-pointer"
-                >
-                  Ya, Kosongkan
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="flex-1 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded cursor-pointer"
-                >
-                  Batal
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmReset(true)}
-              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-              Kosongkan Data Toko
-            </button>
-          ))}
       </div>
     </div>
   );
