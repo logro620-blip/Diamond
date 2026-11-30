@@ -1,0 +1,778 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Camera,
+  Check,
+  ImagePlus,
+  Loader2,
+  Plus,
+  RefreshCw,
+  ScanLine,
+  Smartphone,
+  Trash2,
+  VideoOff,
+  X,
+} from 'lucide-react';
+import { ItemCodeConfig, LedgerRow, MemberProfile } from '../types/ledger';
+
+export interface ScannedRowDraft {
+  id: string;
+  rowNo: number;
+  quantities: Record<string, number>;
+}
+
+interface ApiScanResponse {
+  summaryNote?: string;
+  rows?: Array<{
+    rowNo: number;
+    matchedName?: string;
+    quantities: Array<{ code: string; qty: number }>;
+  }>;
+  error?: string;
+}
+
+interface CameraScanModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  itemConfigs: ItemCodeConfig[];
+  members: MemberProfile[];
+  sheetRows: LedgerRow[];
+  onApply: (
+    entries: Array<{ rowNo: number; quantities: Record<string, number> }>,
+    mode: 'add' | 'replace'
+  ) => void;
+}
+
+const MAX_IMAGE_DIMENSION = 1600;
+const JPEG_QUALITY = 0.85;
+
+function compressImageElementToJpeg(
+  source: HTMLVideoElement | HTMLImageElement,
+  srcWidth: number,
+  srcHeight: number
+): { dataUrl: string; base64: string; mimeType: 'image/jpeg' } {
+  const longest = Math.max(srcWidth, srcHeight, 1);
+  const scale = longest > MAX_IMAGE_DIMENSION ? MAX_IMAGE_DIMENSION / longest : 1;
+  const targetWidth = Math.max(1, Math.round(srcWidth * scale));
+  const targetHeight = Math.max(1, Math.round(srcHeight * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Perangkat tidak mendukung pemrosesan gambar.');
+  }
+  ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
+  const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+  const commaIdx = dataUrl.indexOf(',');
+  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  return { dataUrl, base64, mimeType: 'image/jpeg' };
+}
+
+function readFileAsCompressedJpeg(
+  file: File
+): Promise<{ dataUrl: string; base64: string; mimeType: 'image/jpeg' }> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const result = compressImageElementToJpeg(
+          img,
+          img.naturalWidth || img.width,
+          img.naturalHeight || img.height
+        );
+        resolve(result);
+      } catch (err) {
+        reject(err);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('File gambar tidak valid atau gagal dibuka.'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+export const CameraScanModal: React.FC<CameraScanModalProps> = ({
+  isOpen,
+  onClose,
+  itemConfigs,
+  members,
+  sheetRows,
+  onApply,
+}) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [isCameraActive, setIsCameraActive] = useState(false);
+  const [isStartingCamera, setIsStartingCamera] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+
+  const [capturedImage, setCapturedImage] = useState<{
+    dataUrl: string;
+    base64: string;
+    mimeType: 'image/jpeg';
+  } | null>(null);
+
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [summaryNote, setSummaryNote] = useState<string | null>(null);
+  const [draftRows, setDraftRows] = useState<ScannedRowDraft[]>([]);
+  const [hasScannedOnce, setHasScannedOnce] = useState(false);
+  const [applyMode, setApplyMode] = useState<'add' | 'replace'>('add');
+
+  const stopCameraStream = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setIsCameraActive(false);
+    setIsStartingCamera(false);
+  }, []);
+
+  const resetModalState = useCallback(() => {
+    stopCameraStream();
+    setCameraError(null);
+    setCapturedImage(null);
+    setIsScanning(false);
+    setScanError(null);
+    setSummaryNote(null);
+    setDraftRows([]);
+    setHasScannedOnce(false);
+    setApplyMode('add');
+  }, [stopCameraStream]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      resetModalState();
+    }
+    return () => {
+      stopCameraStream();
+    };
+  }, [isOpen, resetModalState, stopCameraStream]);
+
+  useEffect(() => {
+    if (isCameraActive && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+      void videoRef.current.play().catch(() => {
+        // Auto-play may require muted/playsInline (already set)
+      });
+    }
+  }, [isCameraActive]);
+
+  const memberNameByRow = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const m of members) {
+      map.set(m.rowNo, m.name);
+    }
+    return map;
+  }, [members]);
+
+  const availableRowNos = useMemo(() => {
+    const set = new Set<number>();
+    for (const r of sheetRows) set.add(r.rowNo);
+    for (const m of members) set.add(m.rowNo);
+    return Array.from(set).sort((a, b) => a - b);
+  }, [sheetRows, members]);
+
+  if (!isOpen) return null;
+
+  const handleStartLiveCamera = async () => {
+    setCameraError(null);
+    setScanError(null);
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError(
+        'Kamera langsung tidak tersedia di browser ini. Gunakan tombol "Kamera HP" atau "Pilih Galeri".'
+      );
+      return;
+    }
+
+    setIsStartingCamera(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1600 },
+          height: { ideal: 1200 },
+        },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCapturedImage(null);
+      setIsCameraActive(true);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === 'NotAllowedError'
+          ? 'Izin kamera ditolak. Aktifkan izin kamera atau gunakan tombol "Kamera HP" / "Pilih Galeri".'
+          : 'Kamera tidak dapat dibuka langsung. Gunakan tombol "Kamera HP" atau "Pilih Galeri".';
+      setCameraError(msg);
+      stopCameraStream();
+    } finally {
+      setIsStartingCamera(false);
+    }
+  };
+
+  const handleCaptureFromVideo = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      setCameraError('Tunggu hingga tampilan kamera siap sebelum mengambil foto.');
+      return;
+    }
+    try {
+      const compressed = compressImageElementToJpeg(
+        video,
+        video.videoWidth,
+        video.videoHeight
+      );
+      setCapturedImage(compressed);
+      setScanError(null);
+      setSummaryNote(null);
+      setDraftRows([]);
+      setHasScannedOnce(false);
+      stopCameraStream();
+    } catch (err) {
+      setCameraError(
+        err instanceof Error ? err.message : 'Gagal mengambil gambar dari kamera.'
+      );
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    stopCameraStream();
+    setCameraError(null);
+    setScanError(null);
+    try {
+      const compressed = await readFileAsCompressedJpeg(file);
+      setCapturedImage(compressed);
+      setSummaryNote(null);
+      setDraftRows([]);
+      setHasScannedOnce(false);
+    } catch (err) {
+      setCameraError(
+        err instanceof Error ? err.message : 'Gagal membaca file foto.'
+      );
+    }
+  };
+
+  const handleScanImage = async () => {
+    if (!capturedImage) return;
+    setIsScanning(true);
+    setScanError(null);
+
+    try {
+      const res = await fetch('/api/scan-stmjic', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          imageBase64: capturedImage.base64,
+          mimeType: capturedImage.mimeType,
+          itemCodes: itemConfigs.map((c) => ({ code: c.code, label: c.label })),
+          members: availableRowNos.map((rowNo) => ({
+            rowNo,
+            name: memberNameByRow.get(rowNo) ?? '',
+          })),
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as ApiScanResponse;
+      if (!res.ok) {
+        throw new Error(
+          data.error || `Gagal membaca foto (kode ${res.status}).`
+        );
+      }
+
+      const nextDrafts: ScannedRowDraft[] = (data.rows ?? []).map((r, idx) => {
+        const qtyRecord: Record<string, number> = {};
+        for (const q of r.quantities ?? []) {
+          if (q.qty > 0) {
+            qtyRecord[q.code] = (qtyRecord[q.code] || 0) + q.qty;
+          }
+        }
+        return {
+          id: `scan-${Date.now()}-${idx}`,
+          rowNo: r.rowNo,
+          quantities: qtyRecord,
+        };
+      });
+
+      setSummaryNote(data.summaryNote ?? null);
+      setDraftRows(nextDrafts);
+      setHasScannedOnce(true);
+    } catch (err) {
+      setScanError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal terhubung ke server untuk membaca foto.'
+      );
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  const handleUpdateDraftRowNo = (id: string, nextRowNo: number) => {
+    setDraftRows((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, rowNo: nextRowNo } : d))
+    );
+  };
+
+  const handleUpdateDraftQty = (id: string, code: string, value: string) => {
+    const parsed = Math.max(0, Math.min(9999, parseInt(value, 10) || 0));
+    setDraftRows((prev) =>
+      prev.map((d) =>
+        d.id === id
+          ? {
+              ...d,
+              quantities: {
+                ...d.quantities,
+                [code]: parsed,
+              },
+            }
+          : d
+      )
+    );
+  };
+
+  const handleRemoveDraftRow = (id: string) => {
+    setDraftRows((prev) => prev.filter((d) => d.id !== id));
+  };
+
+  const handleAddManualDraftRow = () => {
+    const used = new Set(draftRows.map((d) => d.rowNo));
+    const candidate =
+      availableRowNos.find((n) => !used.has(n)) ?? availableRowNos[0] ?? 1;
+    setDraftRows((prev) => [
+      ...prev,
+      {
+        id: `manual-${Date.now()}`,
+        rowNo: candidate,
+        quantities: {},
+      },
+    ]);
+    setHasScannedOnce(true);
+  };
+
+  const totalDetectedUnits = draftRows.reduce(
+    (sum, d) =>
+      sum +
+      itemConfigs.reduce((rowSum, c) => rowSum + (d.quantities[c.code] || 0), 0),
+    0
+  );
+
+  const handleApplyToSheet = () => {
+    const validEntries = draftRows
+      .map((d) => {
+        const cleaned: Record<string, number> = {};
+        for (const c of itemConfigs) {
+          const val = Math.max(0, Math.round(d.quantities[c.code] || 0));
+          if (val > 0 || applyMode === 'replace') {
+            cleaned[c.code] = val;
+          }
+        }
+        return {
+          rowNo: d.rowNo,
+          quantities: cleaned,
+        };
+      })
+      .filter((entry) =>
+        applyMode === 'replace'
+          ? true
+          : Object.values(entry.quantities).some((v) => v > 0)
+      );
+
+    if (validEntries.length === 0) {
+      setScanError('Tidak ada jumlah item STMJIC yang siap diterapkan.');
+      return;
+    }
+
+    onApply(validEntries, applyMode);
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-3 sm:p-4">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0">
+              <Camera className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base font-semibold text-slate-900 truncate">
+                Scan Kamera ke Data STMJIC
+              </h3>
+              <p className="text-xs text-slate-500 truncate">
+                Foto catatan atau tabel harian untuk mengisi kolom S, T, M, J, I, C secara otomatis
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer shrink-0"
+            aria-label="Tutup modal kamera"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {/* Hidden file inputs for native phone camera & gallery */}
+          <input
+            ref={nativeCameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+          <input
+            ref={galleryInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
+          {/* Capture action controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleStartLiveCamera}
+              disabled={isStartingCamera || isScanning}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isStartingCamera ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Camera className="w-4 h-4" />
+              )}
+              {isCameraActive ? 'Kamera Aktif' : 'Buka Kamera'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => nativeCameraInputRef.current?.click()}
+              disabled={isScanning}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Smartphone className="w-4 h-4 text-blue-700" />
+              Kamera HP
+            </button>
+
+            <button
+              type="button"
+              onClick={() => galleryInputRef.current?.click()}
+              disabled={isScanning}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ImagePlus className="w-4 h-4 text-slate-500" />
+              Pilih Gambar
+            </button>
+
+            {isCameraActive && (
+              <button
+                type="button"
+                onClick={stopCameraStream}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ml-auto"
+              >
+                <VideoOff className="w-3.5 h-3.5" />
+                Matikan Kamera
+              </button>
+            )}
+          </div>
+
+          {cameraError && (
+            <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{cameraError}</span>
+            </div>
+          )}
+
+          {/* Live camera preview */}
+          {isCameraActive && (
+            <div className="bg-slate-950 rounded-xl overflow-hidden border border-slate-800 flex flex-col items-center">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full max-h-[340px] object-contain bg-black"
+              />
+              <div className="w-full p-3 bg-slate-900 flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleCaptureFromVideo}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Camera className="w-4 h-4" />
+                  Jepret Foto
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Captured photo preview + Scan trigger */}
+          {!isCameraActive && capturedImage && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 sm:p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-600">
+                  Foto siap dipindai ke kolom STMJIC
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCapturedImage(null);
+                      setDraftRows([]);
+                      setHasScannedOnce(false);
+                      setSummaryNote(null);
+                      setScanError(null);
+                    }}
+                    disabled={isScanning}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Ganti Foto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleScanImage}
+                    disabled={isScanning}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs sm:text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isScanning ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Membaca Foto...
+                      </>
+                    ) : (
+                      <>
+                        <ScanLine className="w-4 h-4" />
+                        {hasScannedOnce ? 'Scan Ulang Foto' : 'Baca Data STMJIC'}
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-slate-900 rounded-lg overflow-hidden flex items-center justify-center max-h-64">
+                <img
+                  src={capturedImage.dataUrl}
+                  alt="Preview foto catatan STMJIC"
+                  className="max-h-64 w-auto object-contain"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Empty state guidance before photo captured */}
+          {!isCameraActive && !capturedImage && (
+            <div className="border-2 border-dashed border-slate-200 rounded-xl p-6 text-center bg-slate-50/70 space-y-2">
+              <Camera className="w-8 h-8 text-blue-700 mx-auto" />
+              <div className="text-sm font-medium text-slate-800">
+                Ambil atau pilih foto daftar pengambilan es krim / catatan STMJIC
+              </div>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Pastikan nomor urut (1–60) atau nama anggota serta angka kode (S, T, M, J, I, C) terlihat jelas dan cukup terang.
+              </p>
+            </div>
+          )}
+
+          {scanError && (
+            <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{scanError}</span>
+            </div>
+          )}
+
+          {/* Review & Editable Preview Section */}
+          {hasScannedOnce && (
+            <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-slate-900">
+                    Hasil Pembacaan ({draftRows.length} nomor · {totalDetectedUnits} item)
+                  </div>
+                  {summaryNote && (
+                    <div className="text-xs text-slate-600">{summaryNote}</div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center p-0.5 bg-white border border-slate-200 rounded-lg text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setApplyMode('add')}
+                      className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        applyMode === 'add'
+                          ? 'bg-blue-700 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Tambahkan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setApplyMode('replace')}
+                      className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        applyMode === 'replace'
+                          ? 'bg-red-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Timpa / Ganti
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleAddManualDraftRow}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Baris
+                  </button>
+                </div>
+              </div>
+
+              {draftRows.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Belum ada baris angka yang terbaca. Coba foto ulang dengan posisi lebih dekat atau klik &quot;Tambah Baris&quot; untuk mengisi manual.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                        <th className="py-2 px-2.5 text-left font-semibold whitespace-nowrap">
+                          No. &amp; Nama
+                        </th>
+                        {itemConfigs.map((cfg) => (
+                          <th
+                            key={cfg.id}
+                            title={cfg.label}
+                            className="py-2 px-1.5 text-center font-mono font-semibold whitespace-nowrap"
+                          >
+                            {cfg.code}
+                          </th>
+                        ))}
+                        <th className="py-2 px-2 text-center font-semibold w-10">
+                          Hapus
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {draftRows.map((draft) => (
+                        <tr key={draft.id} className="hover:bg-slate-50/70">
+                          <td className="py-1.5 px-2.5 whitespace-nowrap">
+                            <select
+                              value={draft.rowNo}
+                              onChange={(e) =>
+                                handleUpdateDraftRowNo(
+                                  draft.id,
+                                  parseInt(e.target.value, 10) || 1
+                                )
+                              }
+                              className="px-2 py-1 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600 max-w-[170px]"
+                            >
+                              {availableRowNos.map((no) => {
+                                const name = memberNameByRow.get(no);
+                                return (
+                                  <option key={no} value={no}>
+                                    No. {no}
+                                    {name ? ` — ${name}` : ''}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </td>
+                          {itemConfigs.map((cfg) => {
+                            const val = draft.quantities[cfg.code] || 0;
+                            return (
+                              <td key={cfg.id} className="py-1.5 px-1 text-center">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={9999}
+                                  value={val === 0 ? '' : val}
+                                  placeholder="0"
+                                  onChange={(e) =>
+                                    handleUpdateDraftQty(
+                                      draft.id,
+                                      cfg.code,
+                                      e.target.value
+                                    )
+                                  }
+                                  className="w-12 py-1 px-1 text-center font-mono text-xs tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                                />
+                              </td>
+                            );
+                          })}
+                          <td className="py-1.5 px-2 text-center">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveDraftRow(draft.id)}
+                              title="Hapus baris ini dari hasil scan"
+                              className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <div className="px-4 py-2.5 bg-blue-50/60 border-t border-slate-200 text-[11px] text-slate-600">
+                {applyMode === 'add'
+                  ? 'Mode Tambahkan: jumlah hasil scan akan ditambahkan ke angka STMJIC yang sudah ada di lembar aktif.'
+                  : 'Mode Timpa / Ganti: kolom STMJIC pada nomor yang terpilih akan diganti persis sesuai angka di tabel hasil ini.'}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            onClick={handleApplyToSheet}
+            disabled={draftRows.length === 0 || isScanning}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Check className="w-4 h-4" />
+            Terapkan ke STMJIC
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

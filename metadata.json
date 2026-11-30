@@ -1,6 +1,6 @@
 {
   "name": "Buku Harian — Pembukuan Kas",
   "description": "Aplikasi pembukuan harian untuk mencatat kode S-T-M-J-I-C, saldo awal, total tagihan, pembayaran, dan sisa piutang secara otomatis.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

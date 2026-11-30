@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BookOpen,
   BookText,
+  Camera,
   Check,
   CheckCircle2,
   CloudOff,
@@ -94,6 +95,7 @@ import { PaymentMenuView } from './components/PaymentMenuView';
 import { CashbookView } from './components/CashbookView';
 import { FirebaseAuthModal } from './components/FirebaseAuthModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { CameraScanModal } from './components/CameraScanModal';
 
 const STORAGE_KEY = 'buku-harian-ledger-v1';
 const CLOUD_CACHE_KEY = 'buku-harian-cloud-cache-v1';
@@ -133,6 +135,9 @@ const EFFECTIVE_ROLLOVER_KEY = IS_ISOLATED_STORE
 const EFFECTIVE_MONTHLY_RESET_KEY = IS_ISOLATED_STORE
   ? `buku-harian-store-${ISOLATED_STORE_SLUG}-monthly-reset`
   : MONTHLY_RESET_KEY;
+const EFFECTIVE_DELETED_TODAY_KEY = IS_ISOLATED_STORE
+  ? `buku-harian-store-${ISOLATED_STORE_SLUG}-deleted-today`
+  : 'buku-harian-deleted-today-v1';
 const STORE_NAME_KEY = IS_ISOLATED_STORE
   ? `buku-harian-store-${ISOLATED_STORE_SLUG}-name`
   : '';
@@ -286,26 +291,38 @@ function applyDailyRollover(currentState: LedgerState): LedgerState {
   try {
     const lastRollover = localStorage.getItem(EFFECTIVE_ROLLOVER_KEY);
     const lastMonthlyReset = localStorage.getItem(EFFECTIVE_MONTHLY_RESET_KEY);
+    const deletedToday = localStorage.getItem(EFFECTIVE_DELETED_TODAY_KEY) === today;
     const needsMonthlyReset = isFirstOfMonth && lastMonthlyReset !== currentMonthKey;
 
-    if (lastRollover === today && !needsMonthlyReset) {
+    const existingTodaySheet = currentState.sheets.find((s) => s.date === today);
+
+    if (
+      lastRollover === today &&
+      (existingTodaySheet || deletedToday) &&
+      !needsMonthlyReset
+    ) {
       return currentState;
     }
 
-    const existingTodaySheet = currentState.sheets.find((s) => s.date === today);
     localStorage.setItem(EFFECTIVE_ROLLOVER_KEY, today);
     if (isFirstOfMonth || !lastMonthlyReset) {
       localStorage.setItem(EFFECTIVE_MONTHLY_RESET_KEY, currentMonthKey);
     }
 
     if (existingTodaySheet) {
-      return {
-        ...currentState,
-        activeSheetId: existingTodaySheet.id,
-      };
+      return currentState.activeSheetId === existingTodaySheet.id
+        ? currentState
+        : {
+            ...currentState,
+            activeSheetId: existingTodaySheet.id,
+          };
     }
 
-    // Create a fresh sheet for the new day/month (carries forward Sisa & Sisa Es Cream; Bulanan resets to 0)
+    if (deletedToday) {
+      return currentState;
+    }
+
+    // Create a fresh sheet for the new day/month (carries forward Sisa Akhir -> Sisa & Sisa Es Cream; STMJIC & notes reset to empty)
     const newBlankSheet = createBlankSheetForDate(today, currentState);
     return {
       ...currentState,
@@ -345,73 +362,73 @@ function loadInitialState(): LedgerState {
 
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      localStorage.setItem(PRICE_MIGRATION_KEY, '1');
-      localStorage.setItem(LABEL_MIGRATION_KEY, '1');
-      localStorage.setItem(SDK_MIGRATION_KEY, '1');
-      return applyDailyRollover(INITIAL_LEDGER_STATE);
-    }
-    const parsed = JSON.parse(raw) as LedgerState;
-    if (
-      parsed &&
-      Array.isArray(parsed.sheets) &&
-      parsed.sheets.length > 0 &&
-      Array.isArray(parsed.itemConfigs)
-    ) {
-      let hydrated = parsed;
-      if (!localStorage.getItem(PRICE_MIGRATION_KEY)) {
-        const updatedConfigs = hydrated.itemConfigs.map((cfg) => {
-          const upper = cfg.code.toUpperCase();
-          if (upper === 'S') {
-            return { ...cfg, price: 192000 };
-          }
-          if (upper === 'C') {
-            return { ...cfg, price: 9000 };
-          }
-          return cfg;
-        });
+      if (!raw) {
         localStorage.setItem(PRICE_MIGRATION_KEY, '1');
-        hydrated = { ...hydrated, itemConfigs: updatedConfigs };
-      }
-      if (!localStorage.getItem(LABEL_MIGRATION_KEY)) {
-        const labelMap: Record<string, string> = {
-          S: 'Es Cream',
-          T: 'Tawar',
-          M: 'Manis',
-          J: 'Jumbo',
-          I: 'Ikan',
-          C: 'Cup',
-        };
-        const updatedConfigs = hydrated.itemConfigs.map((cfg) => {
-          const upper = cfg.code.toUpperCase();
-          const newLabel = labelMap[upper];
-          return newLabel ? { ...cfg, label: newLabel } : cfg;
-        });
         localStorage.setItem(LABEL_MIGRATION_KEY, '1');
-        hydrated = { ...hydrated, itemConfigs: updatedConfigs };
-      }
-      if (!localStorage.getItem(SDK_MIGRATION_KEY)) {
-        const hasSdk = hydrated.itemConfigs.some(
-          (c) => c.code.toUpperCase() === 'SDK'
-        );
-        if (!hasSdk) {
-          hydrated = {
-            ...hydrated,
-            itemConfigs: [
-              ...hydrated.itemConfigs,
-              { id: 'code-sdk', code: 'SDK', label: 'SDK', price: 3000 },
-            ],
-          };
-        }
         localStorage.setItem(SDK_MIGRATION_KEY, '1');
+        return INITIAL_LEDGER_STATE;
       }
-      return applyDailyRollover(hydrated);
+      const parsed = JSON.parse(raw) as LedgerState;
+      if (
+        parsed &&
+        Array.isArray(parsed.sheets) &&
+        parsed.sheets.length > 0 &&
+        Array.isArray(parsed.itemConfigs)
+      ) {
+        let hydrated = parsed;
+        if (!localStorage.getItem(PRICE_MIGRATION_KEY)) {
+          const updatedConfigs = hydrated.itemConfigs.map((cfg) => {
+            const upper = cfg.code.toUpperCase();
+            if (upper === 'S') {
+              return { ...cfg, price: 192000 };
+            }
+            if (upper === 'C') {
+              return { ...cfg, price: 9000 };
+            }
+            return cfg;
+          });
+          localStorage.setItem(PRICE_MIGRATION_KEY, '1');
+          hydrated = { ...hydrated, itemConfigs: updatedConfigs };
+        }
+        if (!localStorage.getItem(LABEL_MIGRATION_KEY)) {
+          const labelMap: Record<string, string> = {
+            S: 'Es Cream',
+            T: 'Tawar',
+            M: 'Manis',
+            J: 'Jumbo',
+            I: 'Ikan',
+            C: 'Cup',
+          };
+          const updatedConfigs = hydrated.itemConfigs.map((cfg) => {
+            const upper = cfg.code.toUpperCase();
+            const newLabel = labelMap[upper];
+            return newLabel ? { ...cfg, label: newLabel } : cfg;
+          });
+          localStorage.setItem(LABEL_MIGRATION_KEY, '1');
+          hydrated = { ...hydrated, itemConfigs: updatedConfigs };
+        }
+        if (!localStorage.getItem(SDK_MIGRATION_KEY)) {
+          const hasSdk = hydrated.itemConfigs.some(
+            (c) => c.code.toUpperCase() === 'SDK'
+          );
+          if (!hasSdk) {
+            hydrated = {
+              ...hydrated,
+              itemConfigs: [
+                ...hydrated.itemConfigs,
+                { id: 'code-sdk', code: 'SDK', label: 'SDK', price: 3000 },
+              ],
+            };
+          }
+          localStorage.setItem(SDK_MIGRATION_KEY, '1');
+        }
+        return hydrated;
+      }
+    } catch {
+      // Fallback to initial sample ledger
     }
-  } catch {
-    // Fallback to initial sample ledger
+    return INITIAL_LEDGER_STATE;
   }
-  return applyDailyRollover(INITIAL_LEDGER_STATE);
-}
 
 export default function App() {
   const [state, setState] = useState<LedgerState>(loadInitialState);
@@ -419,6 +436,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [rowFilter, setRowFilter] = useState<RowFilter>('all');
   const [isNewSheetOpen, setIsNewSheetOpen] = useState(false);
+  const [isCameraScanOpen, setIsCameraScanOpen] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [confirmDeleteSheetId, setConfirmDeleteSheetId] = useState<string | null>(null);
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(() => {
@@ -443,6 +461,7 @@ export default function App() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [isCloudModalOpen, setIsCloudModalOpen] = useState(false);
+  const [cloudSyncSettled, setCloudSyncSettled] = useState<boolean>(IS_ISOLATED_STORE);
   const [syncRetryNonce, setSyncRetryNonce] = useState(0);
   const [authTick, setAuthTick] = useState(0);
   const [isolatedStoreName, setIsolatedStoreName] = useState<string>(loadInitialStoreName);
@@ -806,6 +825,7 @@ export default function App() {
           } else {
             setSyncStatus('offline');
           }
+          setCloudSyncSettled(true);
           return;
         }
 
@@ -931,16 +951,23 @@ export default function App() {
           setSyncStatus('synced');
           setSyncError(null);
         }
+        setCloudSyncSettled(true);
       },
       (err) => {
         if (cancelled) return;
         setSyncStatus('error');
         setSyncError(formatFirestoreErrorMessage(err));
+        setCloudSyncSettled(true);
       }
     );
 
+    const fallbackTimer = window.setTimeout(() => {
+      if (!cancelled) setCloudSyncSettled(true);
+    }, 2500);
+
     return () => {
       cancelled = true;
+      window.clearTimeout(fallbackTimer);
       unsubConfig();
     };
   }, [authReady, firebaseUser, accessResolved, effectiveRole, syncRetryNonce, ensureLocalBackupSaved]);
@@ -1136,18 +1163,29 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [flushCloudWrites]);
 
-  // Automatically open a fresh blank sheet when the calendar day changes (Admin only; viewers receive sheets via Firestore sync)
+  // Automatically open a fresh blank sheet when the calendar day changes
   useEffect(() => {
+    if (!cloudSyncSettled) return;
+
     const checkDayRollover = () => {
-      if (!isAdmin) return;
-      if (!IS_ISOLATED_STORE && firebaseUser && effectiveRole !== 'admin') return;
+      // If connected to shared Firestore ledger, only the verified Admin creates & pushes the next-day sheet
+      if (!IS_ISOLATED_STORE && remoteConfig && !canWriteCloudRef.current) return;
+      // In local-only mode on main store, require admin unlock before mutating
+      if (!IS_ISOLATED_STORE && !remoteConfig && !isAdmin) return;
+
       const today = getLocalTodayDate();
       const currentMonthKey = today.slice(0, 7);
       try {
+        const deletedToday = localStorage.getItem(EFFECTIVE_DELETED_TODAY_KEY) === today;
+        const alreadyHasToday = stateRef.current.sheets.some((s) => s.date === today);
         const needsMonthlyReset =
           today.endsWith('-01') &&
           localStorage.getItem(EFFECTIVE_MONTHLY_RESET_KEY) !== currentMonthKey;
-        if (localStorage.getItem(EFFECTIVE_ROLLOVER_KEY) === today && !needsMonthlyReset) {
+        if (
+          localStorage.getItem(EFFECTIVE_ROLLOVER_KEY) === today &&
+          (alreadyHasToday || deletedToday) &&
+          !needsMonthlyReset
+        ) {
           return;
         }
       } catch {
@@ -1171,6 +1209,7 @@ export default function App() {
       });
     };
 
+    checkDayRollover();
     const intervalId = window.setInterval(checkDayRollover, 60_000);
     window.addEventListener('focus', checkDayRollover);
     document.addEventListener('visibilitychange', checkDayRollover);
@@ -1180,7 +1219,7 @@ export default function App() {
       window.removeEventListener('focus', checkDayRollover);
       document.removeEventListener('visibilitychange', checkDayRollover);
     };
-  }, [isAdmin, firebaseUser, effectiveRole, scheduleCloudSync]);
+  }, [cloudSyncSettled, isAdmin, canWriteCloud, remoteConfig, scheduleCloudSync]);
 
   const activeSheet = useMemo(() => {
     return (
@@ -1293,6 +1332,50 @@ export default function App() {
       }),
     }));
     scheduleCloudSync({ sheetId: targetSheetId });
+  };
+
+  const handleApplyCameraScan = (
+    entries: Array<{ rowNo: number; quantities: Record<string, number> }>,
+    mode: 'add' | 'replace'
+  ) => {
+    if (!isAdmin || entries.length === 0) return;
+    const entryMap = new Map<number, Record<string, number>>();
+    for (const entry of entries) {
+      entryMap.set(entry.rowNo, entry.quantities);
+    }
+
+    updateActiveSheet((sheet) => ({
+      ...sheet,
+      rows: sheet.rows.map((row) => {
+        const scannedQty = entryMap.get(row.rowNo);
+        if (!scannedQty) return row;
+
+        if (mode === 'replace') {
+          const nextQuantities: Record<string, number> = { ...row.quantities };
+          for (const cfg of state.itemConfigs) {
+            nextQuantities[cfg.code] = Math.max(
+              0,
+              Math.round(scannedQty[cfg.code] || 0)
+            );
+          }
+          return {
+            ...row,
+            quantities: nextQuantities,
+          };
+        }
+
+        const nextQuantities: Record<string, number> = { ...row.quantities };
+        for (const [code, qty] of Object.entries(scannedQty)) {
+          if (qty > 0) {
+            nextQuantities[code] = (nextQuantities[code] || 0) + qty;
+          }
+        }
+        return {
+          ...row,
+          quantities: nextQuantities,
+        };
+      }),
+    }));
   };
 
   const handleAddRow = (afterRowNo?: number) => {
@@ -1421,6 +1504,7 @@ export default function App() {
           quantities: {},
           saldoAwal: rem > 0 ? rem : 0,
           bayar: 0,
+          paymentMethod: 'cash' as const,
           service: '',
           belanja: '',
           catatan: '',
@@ -1432,24 +1516,34 @@ export default function App() {
         quantities: {},
         saldoAwal: 0,
         bayar: 0,
+        paymentMethod: 'cash' as const,
         service: '',
         belanja: '',
         catatan: '',
       }));
     }
 
+    const defaultEsCream = IS_ISOLATED_STORE ? 0 : DEFAULT_ES_CREAM_STOCK;
     const esCreamCode =
       state.itemConfigs.find((c) => c.code.toUpperCase() === 'S')?.code ?? 'S';
     const nextEsCreamStock = activeSheet
       ? Math.max(
           0,
-          (activeSheet.esCreamStock ?? DEFAULT_ES_CREAM_STOCK) -
+          (activeSheet.esCreamStock ?? defaultEsCream) -
             activeSheet.rows.reduce(
               (sum, r) => sum + (r.quantities[esCreamCode] || 0),
               0
             )
         )
-      : DEFAULT_ES_CREAM_STOCK;
+      : defaultEsCream;
+
+    if (options.date === getLocalTodayDate()) {
+      try {
+        localStorage.removeItem(EFFECTIVE_DELETED_TODAY_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
 
     const newSheet: LedgerSheet = {
       id: newId,
@@ -1582,8 +1676,17 @@ export default function App() {
 
   const handleDeleteSheet = (sheetId: string) => {
     if (!isAdmin) return;
+    const targetSheet = stateRef.current.sheets.find((s) => s.id === sheetId);
     const remaining = stateRef.current.sheets.filter((s) => s.id !== sheetId);
     if (remaining.length === 0) return;
+    const today = getLocalTodayDate();
+    if (targetSheet?.date === today && !remaining.some((s) => s.date === today)) {
+      try {
+        localStorage.setItem(EFFECTIVE_DELETED_TODAY_KEY, today);
+      } catch {
+        // Ignore storage errors
+      }
+    }
     const nextActiveId =
       stateRef.current.activeSheetId === sheetId
         ? remaining[0].id
@@ -2548,6 +2651,16 @@ export default function App() {
                     <>
                       <button
                         type="button"
+                        onClick={() => setIsCameraScanOpen(true)}
+                        title="Foto catatan atau tabel untuk mengisi data STMJIC otomatis"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Camera className="w-4 h-4 shrink-0" />
+                        Scan Kamera
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => handleExportCsv(activeSheet)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
@@ -3179,6 +3292,16 @@ export default function App() {
           onRetrySync={handleRetrySync}
           onMigrateLocalToCloud={handleMigrateLocalToCloud}
           onRestoreLocalBackup={handleRestoreLocalBackup}
+        />
+      )}
+      {isAdmin && activeSheet && (
+        <CameraScanModal
+          isOpen={isCameraScanOpen}
+          onClose={() => setIsCameraScanOpen(false)}
+          itemConfigs={state.itemConfigs}
+          members={state.members}
+          sheetRows={activeSheet.rows}
+          onApply={handleApplyCameraScan}
         />
       )}
     </div>

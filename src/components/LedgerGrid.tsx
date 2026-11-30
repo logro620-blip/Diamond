@@ -451,37 +451,20 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
 
                     {/* Col 3: Bayar */}
                     <td className="py-0 px-0.5 border-r border-slate-200 min-w-[135px]">
-                      <div className="relative flex items-center justify-center">
-                        <CurrencyCell
-                          value={row.bayar}
-                          rowNo={row.rowNo}
-                          colKey="bayar"
-                          accentTone="paid"
-                          readOnly={!isAdmin}
-                          onNavigate={handleNavigate}
-                          onChange={(val) =>
-                            onUpdateRow(row.rowNo, (prev) => ({
-                              ...prev,
-                              bayar: val,
-                            }))
-                          }
-                        />
-                        {isAdmin && remaining > 0 && (
-                          <button
-                            type="button"
-                            title={`Lunasi Rp ${formatRupiah(total)}`}
-                            onClick={() =>
-                              onUpdateRow(row.rowNo, (prev) => ({
-                                ...prev,
-                                bayar: total,
-                              }))
-                            }
-                            className="no-print absolute left-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 bg-blue-50/95 border border-blue-200 hover:bg-blue-100 rounded transition-opacity cursor-pointer whitespace-nowrap z-10"
-                          >
-                            Lunas
-                          </button>
-                        )}
-                      </div>
+                      <CurrencyCell
+                        value={row.bayar}
+                        rowNo={row.rowNo}
+                        colKey="bayar"
+                        accentTone="paid"
+                        readOnly={!isAdmin}
+                        onNavigate={handleNavigate}
+                        onChange={(val) =>
+                          onUpdateRow(row.rowNo, (prev) => ({
+                            ...prev,
+                            bayar: val,
+                          }))
+                        }
+                      />
                     </td>
 
                     {/* Remaining balance + text status */}
