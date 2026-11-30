@@ -9,9 +9,11 @@ import {
   RefreshCw,
   ScanLine,
   Smartphone,
+  Sparkles,
   Trash2,
   VideoOff,
   X,
+  Zap,
 } from 'lucide-react';
 import { ItemCodeConfig, LedgerRow, MemberProfile } from '../types/ledger';
 
@@ -21,8 +23,11 @@ export interface ScannedRowDraft {
   quantities: Record<string, number>;
 }
 
+export type ScanSpeedMode = 'fast' | 'accurate';
+
 interface ApiScanResponse {
   summaryNote?: string;
+  elapsedMs?: number;
   rows?: Array<{
     rowNo: number;
     matchedName?: string;
@@ -43,16 +48,24 @@ interface CameraScanModalProps {
   ) => void;
 }
 
-const MAX_IMAGE_DIMENSION = 1600;
-const JPEG_QUALITY = 0.85;
+function getCompressionPreset(mode: ScanSpeedMode): {
+  maxDimension: number;
+  quality: number;
+} {
+  return mode === 'fast'
+    ? { maxDimension: 1280, quality: 0.78 }
+    : { maxDimension: 1600, quality: 0.86 };
+}
 
 function compressImageElementToJpeg(
   source: HTMLVideoElement | HTMLImageElement,
   srcWidth: number,
-  srcHeight: number
+  srcHeight: number,
+  mode: ScanSpeedMode
 ): { dataUrl: string; base64: string; mimeType: 'image/jpeg' } {
+  const { maxDimension, quality } = getCompressionPreset(mode);
   const longest = Math.max(srcWidth, srcHeight, 1);
-  const scale = longest > MAX_IMAGE_DIMENSION ? MAX_IMAGE_DIMENSION / longest : 1;
+  const scale = longest > maxDimension ? maxDimension / longest : 1;
   const targetWidth = Math.max(1, Math.round(srcWidth * scale));
   const targetHeight = Math.max(1, Math.round(srcHeight * scale));
 
@@ -64,14 +77,15 @@ function compressImageElementToJpeg(
     throw new Error('Perangkat tidak mendukung pemrosesan gambar.');
   }
   ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
-  const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+  const dataUrl = canvas.toDataURL('image/jpeg', quality);
   const commaIdx = dataUrl.indexOf(',');
   const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
   return { dataUrl, base64, mimeType: 'image/jpeg' };
 }
 
 function readFileAsCompressedJpeg(
-  file: File
+  file: File,
+  mode: ScanSpeedMode
 ): Promise<{ dataUrl: string; base64: string; mimeType: 'image/jpeg' }> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
@@ -81,7 +95,8 @@ function readFileAsCompressedJpeg(
         const result = compressImageElementToJpeg(
           img,
           img.naturalWidth || img.width,
-          img.naturalHeight || img.height
+          img.naturalHeight || img.height,
+          mode
         );
         resolve(result);
       } catch (err) {
@@ -110,6 +125,7 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
 
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [isStartingCamera, setIsStartingCamera] = useState(false);
@@ -121,9 +137,12 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
     mimeType: 'image/jpeg';
   } | null>(null);
 
+  const [scanSpeedMode, setScanSpeedMode] = useState<ScanSpeedMode>('fast');
+  const [autoScanEnabled, setAutoScanEnabled] = useState<boolean>(true);
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [summaryNote, setSummaryNote] = useState<string | null>(null);
+  const [lastElapsedMs, setLastElapsedMs] = useState<number | null>(null);
   const [draftRows, setDraftRows] = useState<ScannedRowDraft[]>([]);
   const [hasScannedOnce, setHasScannedOnce] = useState(false);
   const [applyMode, setApplyMode] = useState<'add' | 'replace'>('add');
@@ -141,12 +160,17 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
   }, []);
 
   const resetModalState = useCallback(() => {
+    if (scanAbortRef.current) {
+      scanAbortRef.current.abort();
+      scanAbortRef.current = null;
+    }
     stopCameraStream();
     setCameraError(null);
     setCapturedImage(null);
     setIsScanning(false);
     setScanError(null);
     setSummaryNote(null);
+    setLastElapsedMs(null);
     setDraftRows([]);
     setHasScannedOnce(false);
     setApplyMode('add');
@@ -157,6 +181,10 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
       resetModalState();
     }
     return () => {
+      if (scanAbortRef.current) {
+        scanAbortRef.current.abort();
+        scanAbortRef.current = null;
+      }
       stopCameraStream();
     };
   }, [isOpen, resetModalState, stopCameraStream]);
@@ -223,56 +251,19 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
     }
   };
 
-  const handleCaptureFromVideo = () => {
-    const video = videoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) {
-      setCameraError('Tunggu hingga tampilan kamera siap sebelum mengambil foto.');
-      return;
+  const scanImagePayload = async (
+    imagePayload: { base64: string; mimeType: 'image/jpeg' },
+    mode: ScanSpeedMode
+  ) => {
+    if (scanAbortRef.current) {
+      scanAbortRef.current.abort();
     }
-    try {
-      const compressed = compressImageElementToJpeg(
-        video,
-        video.videoWidth,
-        video.videoHeight
-      );
-      setCapturedImage(compressed);
-      setScanError(null);
-      setSummaryNote(null);
-      setDraftRows([]);
-      setHasScannedOnce(false);
-      stopCameraStream();
-    } catch (err) {
-      setCameraError(
-        err instanceof Error ? err.message : 'Gagal mengambil gambar dari kamera.'
-      );
-    }
-  };
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    stopCameraStream();
-    setCameraError(null);
-    setScanError(null);
-    try {
-      const compressed = await readFileAsCompressedJpeg(file);
-      setCapturedImage(compressed);
-      setSummaryNote(null);
-      setDraftRows([]);
-      setHasScannedOnce(false);
-    } catch (err) {
-      setCameraError(
-        err instanceof Error ? err.message : 'Gagal membaca file foto.'
-      );
-    }
-  };
-
-  const handleScanImage = async () => {
-    if (!capturedImage) return;
     setIsScanning(true);
     setScanError(null);
+    const clientStart = performance.now();
 
     try {
       const res = await fetch('/api/scan-stmjic', {
@@ -280,9 +271,11 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
         headers: {
           'Content-Type': 'application/json',
         },
+        signal: controller.signal,
         body: JSON.stringify({
-          imageBase64: capturedImage.base64,
-          mimeType: capturedImage.mimeType,
+          imageBase64: imagePayload.base64,
+          mimeType: imagePayload.mimeType,
+          scanMode: mode,
           itemCodes: itemConfigs.map((c) => ({ code: c.code, label: c.label })),
           members: availableRowNos.map((rowNo) => ({
             rowNo,
@@ -313,17 +306,88 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
       });
 
       setSummaryNote(data.summaryNote ?? null);
+      setLastElapsedMs(
+        typeof data.elapsedMs === 'number'
+          ? data.elapsedMs
+          : Math.round(performance.now() - clientStart)
+      );
       setDraftRows(nextDrafts);
       setHasScannedOnce(true);
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
       setScanError(
         err instanceof Error
           ? err.message
           : 'Gagal terhubung ke server untuk membaca foto.'
       );
     } finally {
-      setIsScanning(false);
+      if (scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+        setIsScanning(false);
+      }
     }
+  };
+
+  const handleCaptureFromVideo = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      setCameraError('Tunggu hingga tampilan kamera siap sebelum mengambil foto.');
+      return;
+    }
+    try {
+      const compressed = compressImageElementToJpeg(
+        video,
+        video.videoWidth,
+        video.videoHeight,
+        scanSpeedMode
+      );
+      setCapturedImage(compressed);
+      setScanError(null);
+      setSummaryNote(null);
+      setLastElapsedMs(null);
+      setDraftRows([]);
+      setHasScannedOnce(false);
+      stopCameraStream();
+      if (autoScanEnabled) {
+        void scanImagePayload(compressed, scanSpeedMode);
+      }
+    } catch (err) {
+      setCameraError(
+        err instanceof Error ? err.message : 'Gagal mengambil gambar dari kamera.'
+      );
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    stopCameraStream();
+    setCameraError(null);
+    setScanError(null);
+    try {
+      const compressed = await readFileAsCompressedJpeg(file, scanSpeedMode);
+      setCapturedImage(compressed);
+      setSummaryNote(null);
+      setLastElapsedMs(null);
+      setDraftRows([]);
+      setHasScannedOnce(false);
+      if (autoScanEnabled) {
+        void scanImagePayload(compressed, scanSpeedMode);
+      }
+    } catch (err) {
+      setCameraError(
+        err instanceof Error ? err.message : 'Gagal membaca file foto.'
+      );
+    }
+  };
+
+  const handleScanImage = async () => {
+    if (!capturedImage) return;
+    await scanImagePayload(capturedImage, scanSpeedMode);
   };
 
   const handleUpdateDraftRowNo = (id: string, nextRowNo: number) => {
@@ -452,52 +516,100 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
             className="hidden"
           />
 
-          {/* Capture action controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleStartLiveCamera}
-              disabled={isStartingCamera || isScanning}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {isStartingCamera ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Camera className="w-4 h-4" />
-              )}
-              {isCameraActive ? 'Kamera Aktif' : 'Buka Kamera'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => nativeCameraInputRef.current?.click()}
-              disabled={isScanning}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Smartphone className="w-4 h-4 text-blue-700" />
-              Kamera HP
-            </button>
-
-            <button
-              type="button"
-              onClick={() => galleryInputRef.current?.click()}
-              disabled={isScanning}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <ImagePlus className="w-4 h-4 text-slate-500" />
-              Pilih Gambar
-            </button>
-
-            {isCameraActive && (
+          {/* Capture action controls + AI speed bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={stopCameraStream}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ml-auto"
+                onClick={handleStartLiveCamera}
+                disabled={isStartingCamera || isScanning}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <VideoOff className="w-3.5 h-3.5" />
-                Matikan Kamera
+                {isStartingCamera ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Camera className="w-4 h-4" />
+                )}
+                {isCameraActive ? 'Kamera Aktif' : 'Buka Kamera'}
               </button>
-            )}
+
+              <button
+                type="button"
+                onClick={() => nativeCameraInputRef.current?.click()}
+                disabled={isScanning}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Smartphone className="w-4 h-4 text-blue-700" />
+                Kamera HP
+              </button>
+
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                disabled={isScanning}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ImagePlus className="w-4 h-4 text-slate-500" />
+                Pilih Gambar
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg text-xs">
+                <button
+                  type="button"
+                  onClick={() => setScanSpeedMode('fast')}
+                  disabled={isScanning}
+                  title="AI Mode Cepat (respons lebih kilat)"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    scanSpeedMode === 'fast'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  AI Cepat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScanSpeedMode('accurate')}
+                  disabled={isScanning}
+                  title="AI Mode Teliti (untuk tulisan tangan tipis/ramai)"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    scanSpeedMode === 'accurate'
+                      ? 'bg-red-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Teliti
+                </button>
+              </div>
+
+              <label
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg cursor-pointer select-none whitespace-nowrap"
+                title="Langsung scan otomatis begitu foto diambil atau dipilih"
+              >
+                <input
+                  type="checkbox"
+                  checked={autoScanEnabled}
+                  onChange={(e) => setAutoScanEnabled(e.target.checked)}
+                  className="accent-blue-700 rounded cursor-pointer"
+                />
+                Scan Otomatis
+              </label>
+
+              {isCameraActive && (
+                <button
+                  type="button"
+                  onClick={stopCameraStream}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <VideoOff className="w-3.5 h-3.5" />
+                  Matikan
+                </button>
+              )}
+            </div>
           </div>
 
           {cameraError && (
@@ -524,7 +636,7 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Camera className="w-4 h-4" />
-                  Jepret Foto
+                  {autoScanEnabled ? 'Jepret & Scan AI' : 'Jepret Foto'}
                 </button>
               </div>
             </div>
@@ -535,19 +647,26 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 sm:p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-600">
-                  Foto siap dipindai ke kolom STMJIC
+                  {isScanning
+                    ? `AI (${scanSpeedMode === 'fast' ? 'Mode Cepat' : 'Mode Teliti'}) sedang membaca angka...`
+                    : 'Foto siap dipindai ke kolom STMJIC'}
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => {
+                      if (scanAbortRef.current) {
+                        scanAbortRef.current.abort();
+                        scanAbortRef.current = null;
+                      }
+                      setIsScanning(false);
                       setCapturedImage(null);
                       setDraftRows([]);
                       setHasScannedOnce(false);
                       setSummaryNote(null);
+                      setLastElapsedMs(null);
                       setScanError(null);
                     }}
-                    disabled={isScanning}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
@@ -562,12 +681,12 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
                     {isScanning ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        Membaca Foto...
+                        Membaca AI...
                       </>
                     ) : (
                       <>
                         <ScanLine className="w-4 h-4" />
-                        {hasScannedOnce ? 'Scan Ulang Foto' : 'Baca Data STMJIC'}
+                        {hasScannedOnce ? 'Scan Ulang' : 'Baca Data STMJIC'}
                       </>
                     )}
                   </button>
@@ -592,7 +711,7 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
                 Ambil atau pilih foto daftar pengambilan es krim / catatan STMJIC
               </div>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Pastikan nomor urut (1–60) atau nama anggota serta angka kode (S, T, M, J, I, C) terlihat jelas dan cukup terang.
+                AI Cepat membaca otomatis begitu foto diambil atau dipilih. Pastikan nomor urut (1–60) atau nama serta angka kode (S, T, M, J, I, C) terlihat jelas.
               </p>
             </div>
           )}
@@ -610,7 +729,8 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
               <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="space-y-0.5">
                   <div className="text-xs font-semibold text-slate-900">
-                    Hasil Pembacaan ({draftRows.length} nomor · {totalDetectedUnits} item)
+                    Hasil Pembacaan ({draftRows.length} nomor · {totalDetectedUnits} item
+                    {lastElapsedMs !== null ? ` · ${(lastElapsedMs / 1000).toFixed(1)} dtk` : ''})
                   </div>
                   {summaryNote && (
                     <div className="text-xs text-slate-600">{summaryNote}</div>

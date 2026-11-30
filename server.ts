@@ -3,7 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,6 +17,24 @@ const IS_PROD =
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_BASE64_CHARS = 8 * 1024 * 1024;
+
+let cachedAiClient: { apiKey: string; client: GoogleGenAI } | null = null;
+
+function getGeminiClient(apiKey: string): GoogleGenAI {
+  if (cachedAiClient && cachedAiClient.apiKey === apiKey) {
+    return cachedAiClient.client;
+  }
+  const client = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  cachedAiClient = { apiKey, client };
+  return client;
+}
 
 interface ScanItemCodeInput {
   code: string;
@@ -42,6 +60,54 @@ interface ScanResponseRow {
 function sanitizeText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   return raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function parseColumnCText(raw: string): { c: number; sdk: number } | null {
+  const text = raw.trim().toLowerCase();
+  if (!text || text === '-' || text === '0') return null;
+
+  const hasCup = /(?:\b|\d)cup\b/.test(text);
+  const hasSdk = /(?:\b|\d)(?:sdk|sendok)\b/.test(text);
+
+  if (hasCup && hasSdk) {
+    const cupMatch =
+      /(\d+)\s*cup\b/.exec(text) || /\bcup\s*(\d+)/.exec(text);
+    const sdkMatch =
+      /(\d+)\s*(?:sdk|sendok)\b/.exec(text) ||
+      /(?:\b|\d)(?:sdk|sendok)\s*(\d+)/.exec(text);
+    const cQty = cupMatch
+      ? Math.min(9999, Math.max(0, parseInt(cupMatch[1], 10) || 0))
+      : 1;
+    const sdkQty = sdkMatch
+      ? Math.min(9999, Math.max(0, parseInt(sdkMatch[1], 10) || 0))
+      : 1;
+    return { c: cQty, sdk: sdkQty };
+  }
+
+  if (hasCup) {
+    const numMatch = /(\d+)/.exec(text);
+    const cQty = numMatch
+      ? Math.min(9999, Math.max(0, parseInt(numMatch[1], 10) || 0))
+      : 1;
+    return { c: cQty, sdk: 0 };
+  }
+
+  if (hasSdk) {
+    const numMatch = /(\d+)/.exec(text);
+    const sdkQty = numMatch
+      ? Math.min(9999, Math.max(0, parseInt(numMatch[1], 10) || 0))
+      : 1;
+    return { c: 0, sdk: sdkQty };
+  }
+
+  if (/^\d+$/.test(text)) {
+    const qty = Math.min(9999, Math.max(0, parseInt(text, 10) || 0));
+    if (qty > 0) {
+      return { c: qty, sdk: qty };
+    }
+  }
+
+  return null;
 }
 
 function sanitizeItemCodes(raw: unknown): ScanItemCodeInput[] {
@@ -144,8 +210,10 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const startedAt = Date.now();
       const itemCodes = sanitizeItemCodes(body.itemCodes);
       const members = sanitizeMembers(body.members);
+      const scanMode = body.scanMode === 'accurate' ? 'accurate' : 'fast';
 
       const codeMap = new Map<string, string>();
       for (const cfg of itemCodes) {
@@ -154,45 +222,30 @@ async function startServer(): Promise<void> {
 
       const validRowNos =
         members.length > 0 ? new Set(members.map((m) => m.rowNo)) : null;
+      const maxRowNo =
+        members.length > 0 ? members[members.length - 1].rowNo : 60;
 
       const codeLegend = itemCodes
-        .map((c) => `- "${c.code}": ${c.label}`)
-        .join('\n');
+        .map((c) => `${c.code}=${c.label}`)
+        .join(', ');
 
+      const namedMembers = members.filter((m) => m.name.trim().length > 0);
       const memberLegend =
-        members.length > 0
-          ? members
-              .map((m) => `${m.rowNo}: ${m.name ? m.name : '(tanpa nama)'}`)
-              .join('\n')
-          : 'Gunakan nomor urut 1 sampai 60 sesuai tulisan pada foto.';
+        namedMembers.length > 0
+          ? namedMembers.map((m) => `${m.rowNo}:${m.name}`).join(', ')
+          : `Nomor baris valid: 1-${maxRowNo}`;
 
       const prompt = [
-        'Kamu adalah asisten pembukuan toko es krim "DIAMOND Buku Harian".',
-        'Tugasmu adalah membaca foto catatan pesanan / lembar buku harian / struk / daftar ambil barang dan mengekstrak jumlah (qty) per kode item untuk setiap nomor baris (No.).',
-        '',
-        'Daftar kode item yang valid (gunakan kode persis seperti ini):',
-        codeLegend,
-        '',
-        'Daftar Nomor & Nama Anggota pada buku kas:',
-        memberLegend,
-        '',
-        'Aturan pembacaan:',
-        '1. Cocokkan setiap baris pada foto ke "rowNo" (angka bulat) berdasarkan nomor yang tertulis atau berdasarkan kecocokan nama anggota.',
-        '2. Jika foto berupa tabel kolom S, T, M, J, I, C (dan SDK jika ada), baca angka jumlah di tiap kolom secara teliti.',
-        '3. Jika foto berupa catatan teks/tulisan tangan (misal: "No 5: S 10, T 2, C 1" atau "Budi S=15 M=3"), ubah menjadi pasangan code dan qty bilangan bulat positif.',
-        '4. Abaikan kolom nominal uang (Rp), Saldo Awal, Bayar, atau Total Tagihan — hanya ambil jumlah unit/pcs item.',
-        '5. Jangan masukkan kode yang jumlahnya 0 atau kosong. Jika ada baris yang tidak memiliki nomor yang jelas di daftar, abaikan atau jelaskan singkat di summaryNote.',
-        '6. Kembalikan JSON sesuai skema tanpa teks tambahan di luar JSON.',
+        'Ekstrak jumlah item STMJIC per nomor baris (No.) dari foto catatan/tabel "DIAMOND".',
+        `Kode valid: ${codeLegend}.`,
+        `Rentang nomor valid: 1-${maxRowNo}. Nama terdaftar: ${memberLegend}.`,
+        'Aturan:',
+        '1. Cocokkan baris ke "rowNo" (angka bulat) dari nomor atau nama.',
+        '2. Kolom C & SDK: jika tidak ada kolom SDK terpisah, tulisan "cup" (mis. "cup"/"2 cup") hanya isi C; tulisan "sdk" hanya isi SDK; angka polos saja (mis. "1") isi C dan SDK dengan angka sama. Isi "columnCText" sesuai teks mentah kolom C & "hasSeparateSdkColumn".',
+        '3. Abaikan nominal Rp, Sisa, Bayar, atau Total Tagihan; hanya ambil qty integer > 0.',
       ].join('\n');
 
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
+      const ai = getGeminiClient(apiKey);
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -213,6 +266,12 @@ async function startServer(): Promise<void> {
           },
         ],
         config: {
+          thinkingConfig: {
+            thinkingLevel:
+              scanMode === 'accurate'
+                ? ThinkingLevel.MEDIUM
+                : ThinkingLevel.LOW,
+          },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -221,6 +280,11 @@ async function startServer(): Promise<void> {
                 type: Type.STRING,
                 description:
                   'Ringkasan singkat 1 kalimat dalam bahasa Indonesia tentang hasil pembacaan foto.',
+              },
+              hasSeparateSdkColumn: {
+                type: Type.BOOLEAN,
+                description:
+                  'true jika di foto terlihat kolom SDK yang terpisah dari kolom C, false jika hanya ada kolom C.',
               },
               rows: {
                 type: Type.ARRAY,
@@ -235,6 +299,11 @@ async function startServer(): Promise<void> {
                     matchedName: {
                       type: Type.STRING,
                       description: 'Nama yang terbaca di foto jika ada.',
+                    },
+                    columnCText: {
+                      type: Type.STRING,
+                      description:
+                        'Teks atau angka mentah persis di kolom C (contoh: "1", "cup", "1 cup", "sdk", "2 sdk"). Kosongkan jika kolom C kosong.',
                     },
                     quantities: {
                       type: Type.ARRAY,
@@ -258,15 +327,27 @@ async function startServer(): Promise<void> {
       });
 
       const rawText = response.text?.trim() ?? '';
-      let parsed: { summaryNote?: unknown; rows?: unknown } = {};
+      let parsed: {
+        summaryNote?: unknown;
+        hasSeparateSdkColumn?: unknown;
+        rows?: unknown;
+      } = {};
       try {
-        parsed = JSON.parse(rawText) as { summaryNote?: unknown; rows?: unknown };
+        parsed = JSON.parse(rawText) as {
+          summaryNote?: unknown;
+          hasSeparateSdkColumn?: unknown;
+          rows?: unknown;
+        };
       } catch {
         res.status(502).json({
           error: 'Hasil pembacaan AI tidak dapat diproses. Coba foto ulang dengan cahaya lebih jelas.',
         });
         return;
       }
+
+      const hasSeparateSdkColumn = parsed.hasSeparateSdkColumn === true;
+      const cCode = codeMap.get('C');
+      const sdkCode = codeMap.get('SDK');
 
       const mergedByRow = new Map<
         number,
@@ -301,6 +382,30 @@ async function startServer(): Promise<void> {
             (existing.quantities[canonicalCode] || 0) + clampedQty;
         }
 
+        const columnCText = sanitizeText(rowObj.columnCText, 40);
+        if (columnCText && (cCode || sdkCode)) {
+          const hasExplicitKeyword = /(?:\b|\d)(?:cup|sdk|sendok)\b/i.test(columnCText);
+          if (!hasSeparateSdkColumn || hasExplicitKeyword) {
+            const parsedColC = parseColumnCText(columnCText);
+            if (parsedColC) {
+              if (cCode) {
+                if (parsedColC.c > 0) {
+                  existing.quantities[cCode] = parsedColC.c;
+                } else {
+                  delete existing.quantities[cCode];
+                }
+              }
+              if (sdkCode) {
+                if (parsedColC.sdk > 0) {
+                  existing.quantities[sdkCode] = parsedColC.sdk;
+                } else {
+                  delete existing.quantities[sdkCode];
+                }
+              }
+            }
+          }
+        }
+
         if (Object.keys(existing.quantities).length > 0) {
           mergedByRow.set(rowNo, existing);
         }
@@ -327,6 +432,7 @@ async function startServer(): Promise<void> {
 
       res.json({
         summaryNote,
+        elapsedMs: Date.now() - startedAt,
         rows,
       });
     } catch (err) {
