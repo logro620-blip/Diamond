@@ -2782,61 +2782,6 @@ export default function App() {
                 </div>
               </div>
 
-              {isAdmin && (
-                <>
-                  {/* 4-column Summary Strip */}
-                  <SummaryStrip rows={activeSheet.rows} itemConfigs={state.itemConfigs} />
-
-                  {/* Live Monthly Total Bar for Active Month */}
-                  <div className="no-print bg-white border border-slate-200 border-l-4 border-l-red-600 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs sm:text-sm">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                      <span className="font-semibold text-slate-900">
-                        Total Bulan {activeMonthTotals.monthLabel}
-                      </span>
-                      <span className="text-slate-400">·</span>
-                      <span className="text-slate-600 font-mono tabular-nums">
-                        {activeMonthTotals.sheetCount} lembar
-                      </span>
-                      <span className="text-slate-400">·</span>
-                      <span className="text-slate-700 font-mono tabular-nums">
-                        Total Pendapatan:{' '}
-                        <strong
-                          className={
-                            activeMonthTotals.netIncome < 0 ? 'text-red-600' : 'text-blue-700'
-                          }
-                        >
-                          {activeMonthTotals.netIncome < 0
-                            ? `-Rp ${formatRupiah(Math.abs(activeMonthTotals.netIncome))}`
-                            : `Rp ${formatRupiah(activeMonthTotals.netIncome)}`}
-                        </strong>{' '}
-                        <span className="text-xs text-slate-500">
-                          (Cash {formatRupiah(activeMonthTotals.totalCash)} · QRIS{' '}
-                          {formatRupiah(activeMonthTotals.totalQris)}
-                          {(activeMonthTotals.totalService > 0 ||
-                            activeMonthTotals.totalBelanja > 0) && (
-                            <>
-                              {' '}
-                              · <span className="text-red-600">
-                                -Service {formatRupiah(activeMonthTotals.totalService)} &amp; Belanja{' '}
-                                {formatRupiah(activeMonthTotals.totalBelanja)}
-                              </span>
-                            </>
-                          )}
-                          )
-                        </span>
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('recap')}
-                      className="text-xs font-medium text-red-600 hover:underline self-start lg:self-auto whitespace-nowrap cursor-pointer"
-                    >
-                      Lihat Rekap 12 Bulan →
-                    </button>
-                  </div>
-                </>
-              )}
-
               {/* Main Spreadsheet Ledger Grid */}
               <LedgerGrid
                 rows={filteredRows}
@@ -2999,6 +2944,61 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+              )}
+
+              {isAdmin && (
+                <>
+                  {/* 4-column Summary Strip */}
+                  <SummaryStrip rows={activeSheet.rows} itemConfigs={state.itemConfigs} />
+
+                  {/* Live Monthly Total Bar for Active Month */}
+                  <div className="no-print bg-white border border-slate-200 border-l-4 border-l-red-600 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs sm:text-sm">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span className="font-semibold text-slate-900">
+                        Total Bulan {activeMonthTotals.monthLabel}
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="text-slate-600 font-mono tabular-nums">
+                        {activeMonthTotals.sheetCount} lembar
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="text-slate-700 font-mono tabular-nums">
+                        Total Pendapatan:{' '}
+                        <strong
+                          className={
+                            activeMonthTotals.netIncome < 0 ? 'text-red-600' : 'text-blue-700'
+                          }
+                        >
+                          {activeMonthTotals.netIncome < 0
+                            ? `-Rp ${formatRupiah(Math.abs(activeMonthTotals.netIncome))}`
+                            : `Rp ${formatRupiah(activeMonthTotals.netIncome)}`}
+                        </strong>{' '}
+                        <span className="text-xs text-slate-500">
+                          (Cash {formatRupiah(activeMonthTotals.totalCash)} · QRIS{' '}
+                          {formatRupiah(activeMonthTotals.totalQris)}
+                          {(activeMonthTotals.totalService > 0 ||
+                            activeMonthTotals.totalBelanja > 0) && (
+                            <>
+                              {' '}
+                              · <span className="text-red-600">
+                                -Service {formatRupiah(activeMonthTotals.totalService)} &amp; Belanja{' '}
+                                {formatRupiah(activeMonthTotals.totalBelanja)}
+                              </span>
+                            </>
+                          )}
+                          )
+                        </span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('recap')}
+                      className="text-xs font-medium text-red-600 hover:underline self-start lg:self-auto whitespace-nowrap cursor-pointer"
+                    >
+                      Lihat Rekap 12 Bulan →
+                    </button>
+                  </div>
+                </>
               )}
             </>
           )}
