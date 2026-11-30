@@ -347,6 +347,11 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
         if (data.error) {
           throw new Error(data.error);
         }
+        if (res.status === 404) {
+          throw new Error(
+            'Server scan AI (/api/scan-stmjic) tidak ditemukan (404). Jika Anda membuka dari tautan Share / aplikasi terpasang (PWA), silakan muat ulang atau publish/deploy ulang aplikasi agar server backend aktif.'
+          );
+        }
         if (res.status === 413) {
           throw new Error('Ukuran foto terlalu besar. Gunakan foto yang lebih dekat/kecil.');
         }
