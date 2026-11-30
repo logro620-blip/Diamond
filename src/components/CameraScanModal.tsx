@@ -58,7 +58,7 @@ function getCompressionPreset(mode: ScanSpeedMode): {
 }
 
 function compressImageElementToJpeg(
-  source: HTMLVideoElement | HTMLImageElement,
+  source: CanvasImageSource,
   srcWidth: number,
   srcHeight: number,
   mode: ScanSpeedMode
@@ -76,41 +76,85 @@ function compressImageElementToJpeg(
   if (!ctx) {
     throw new Error('Perangkat tidak mendukung pemrosesan gambar.');
   }
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetWidth, targetHeight);
   ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
   const dataUrl = canvas.toDataURL('image/jpeg', quality);
   const commaIdx = dataUrl.indexOf(',');
   const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  if (!base64 || base64.length < 32) {
+    throw new Error('Hasil kompresi gambar kosong. Coba ambil ulang foto.');
+  }
   return { dataUrl, base64, mimeType: 'image/jpeg' };
 }
 
-function readFileAsCompressedJpeg(
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Gagal mendekode gambar.'));
+    img.src = src;
+  });
+}
+
+function readBlobAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Gagal membaca file gambar.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('File foto tidak dapat dibaca.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function readFileAsCompressedJpeg(
   file: File,
   mode: ScanSpeedMode
 ): Promise<{ dataUrl: string; base64: string; mimeType: 'image/jpeg' }> {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
       try {
-        const result = compressImageElementToJpeg(
-          img,
-          img.naturalWidth || img.width,
-          img.naturalHeight || img.height,
+        return compressImageElementToJpeg(
+          bitmap,
+          bitmap.width,
+          bitmap.height,
           mode
         );
-        resolve(result);
-      } catch (err) {
-        reject(err);
       } finally {
-        URL.revokeObjectURL(objectUrl);
+        bitmap.close();
       }
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error('File gambar tidak valid atau gagal dibuka.'));
-    };
-    img.src = objectUrl;
-  });
+    } catch {
+      // Fallback to HTMLImageElement below
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageElement(objectUrl);
+    return compressImageElementToJpeg(
+      img,
+      img.naturalWidth || img.width,
+      img.naturalHeight || img.height,
+      mode
+    );
+  } catch {
+    const dataUrl = await readBlobAsDataUrl(file);
+    const img = await loadImageElement(dataUrl);
+    return compressImageElementToJpeg(
+      img,
+      img.naturalWidth || img.width,
+      img.naturalHeight || img.height,
+      mode
+    );
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export const CameraScanModal: React.FC<CameraScanModalProps> = ({
@@ -260,6 +304,11 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
     }
     const controller = new AbortController();
     scanAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 55000);
 
     setIsScanning(true);
     setScanError(null);
@@ -284,14 +333,38 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
         }),
       });
 
-      const data = (await res.json().catch(() => ({}))) as ApiScanResponse;
+      const rawText = await res.text();
+      let data: ApiScanResponse = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as ApiScanResponse;
+        } catch {
+          data = {};
+        }
+      }
+
       if (!res.ok) {
+        if (data.error) {
+          throw new Error(data.error);
+        }
+        if (res.status === 413) {
+          throw new Error('Ukuran foto terlalu besar. Gunakan foto yang lebih dekat/kecil.');
+        }
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          throw new Error(
+            `Server AI sedang sibuk atau lambat (kode ${res.status}). Silakan coba lagi.`
+          );
+        }
+        throw new Error(`Gagal membaca foto (kode ${res.status}).`);
+      }
+
+      if (!Array.isArray(data.rows)) {
         throw new Error(
-          data.error || `Gagal membaca foto (kode ${res.status}).`
+          'Respons server bukan format JSON scan yang valid. Pastikan server berjalan normal lalu coba lagi.'
         );
       }
 
-      const nextDrafts: ScannedRowDraft[] = (data.rows ?? []).map((r, idx) => {
+      const nextDrafts: ScannedRowDraft[] = data.rows.map((r, idx) => {
         const qtyRecord: Record<string, number> = {};
         for (const q of r.quantities ?? []) {
           if (q.qty > 0) {
@@ -315,6 +388,11 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
       setHasScannedOnce(true);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
+        if (timedOut) {
+          setScanError(
+            'Waktu pembacaan foto habis (timeout). Coba ulangi dengan mode AI Cepat.'
+          );
+        }
         return;
       }
       setScanError(
@@ -323,6 +401,7 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
           : 'Gagal terhubung ke server untuk membaca foto.'
       );
     } finally {
+      window.clearTimeout(timeoutId);
       if (scanAbortRef.current === controller) {
         scanAbortRef.current = null;
         setIsScanning(false);

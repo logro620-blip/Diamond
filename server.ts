@@ -17,6 +17,8 @@ const IS_PROD =
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_BASE64_CHARS = 8 * 1024 * 1024;
+const PRIMARY_TIMEOUT_MS = 22000;
+const FALLBACK_TIMEOUT_MS = 25000;
 
 let cachedAiClient: { apiKey: string; client: GoogleGenAI } | null = null;
 
@@ -60,6 +62,70 @@ interface ScanResponseRow {
 function sanitizeText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   return raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function parseJsonLenient(rawText: string): Record<string, unknown> | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  const candidates = [trimmed];
+  const fencedMatch = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(trimmed);
+  if (fencedMatch?.[1]) {
+    candidates.push(fencedMatch[1].trim());
+  }
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+function extractErrStatus(err: unknown): number {
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'status' in err &&
+    typeof (err as { status?: unknown }).status === 'number'
+  ) {
+    return (err as { status: number }).status;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const match = /\b(400|401|403|404|408|429|500|502|503|504)\b/.exec(msg);
+  return match ? parseInt(match[1], 10) : 500;
+}
+
+function extractErrMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  return String(err ?? '');
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const timeoutErr = new Error(`${label} timeout setelah ${ms}ms`);
+          (timeoutErr as Error & { status?: number }).status = 408;
+          reject(timeoutErr);
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function parseColumnCText(raw: string): { c: number; sdk: number } | null {
@@ -171,7 +237,7 @@ async function startServer(): Promise<void> {
     try {
       const apiKey = process.env.GEMINI_API_KEY?.trim();
       if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-        res.status(503).json({
+        res.status(500).json({
           error:
             'Layanan pembacaan kamera AI belum aktif karena GEMINI_API_KEY belum dikonfigurasi di server.',
         });
@@ -179,7 +245,10 @@ async function startServer(): Promise<void> {
       }
 
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
+      let rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
+      if (rawMime === 'image/jpg') {
+        rawMime = 'image/jpeg';
+      }
       if (!ALLOWED_MIME_TYPES.has(rawMime)) {
         res.status(400).json({
           error: 'Format gambar tidak didukung. Gunakan foto JPG, PNG, atau WebP.',
@@ -236,115 +305,195 @@ async function startServer(): Promise<void> {
           : `Nomor baris valid: 1-${maxRowNo}`;
 
       const prompt = [
-        'Ekstrak jumlah item STMJIC per nomor baris (No.) dari foto catatan/tabel "DIAMOND".',
+        'Baca foto catatan/tabel penjualan "DIAMOND" dan ekstrak jumlah item STMJIC per nomor baris (No.).',
         `Kode valid: ${codeLegend}.`,
-        `Rentang nomor valid: 1-${maxRowNo}. Nama terdaftar: ${memberLegend}.`,
-        'Aturan:',
-        '1. Cocokkan baris ke "rowNo" (angka bulat) dari nomor atau nama.',
-        '2. Kolom C & SDK: jika tidak ada kolom SDK terpisah, tulisan "cup" (mis. "cup"/"2 cup") hanya isi C; tulisan "sdk" hanya isi SDK; angka polos saja (mis. "1") isi C dan SDK dengan angka sama. Isi "columnCText" sesuai teks mentah kolom C & "hasSeparateSdkColumn".',
-        '3. Abaikan nominal Rp, Sisa, Bayar, atau Total Tagihan; hanya ambil qty integer > 0.',
+        `Rentang nomor valid: 1-${maxRowNo}. Daftar nama: ${memberLegend}.`,
+        'Aturan wajib:',
+        '1. HANYA masukkan baris yang angka/tulisannya BENAR-BENAR terlihat jelas pada gambar. Jika gambar kosong, buram, atau tidak memuat tabel/angka STMJIC, kembalikan hasReadableTable=false dan rows=[]. Dilarang mengarang atau menebak data.',
+        '2. Cocokkan baris ke "rowNo" (angka bulat) berdasarkan nomor baris atau nama di foto. Perhatikan garis vertikal kolom (S, T, M, J, I, C) agar angka tidak bergeser kolom walau ada sel kosong di sebelah kirinya. Jika terlihat baris total di bawah tabel, gunakan untuk memverifikasi kolom I vs C.',
+        '3. Kolom C & SDK: periksa header tabel foto apakah ada kolom SDK terpisah. Jika tidak ada kolom SDK terpisah, set hasSeparateSdkColumn=false. Di kolom C: tulisan "cup" (mis. "cup"/"1 cup"/"2 cup") hanya isi C; tulisan "sdk" hanya isi SDK; angka polos (mis. "1") tanpa kata cup/sdk isi C dan SDK dengan angka sama. Selalu isi "columnCText" persis sesuai isi sel kolom C (atau "" jika kosong).',
+        '4. Abaikan nominal Rp, Sisa, Bayar, atau Total Tagihan; hanya ambil qty integer > 0.',
       ].join('\n');
 
       const ai = getGeminiClient(apiKey);
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                inlineData: {
-                  mimeType: rawMime,
-                  data: cleanBase64,
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          hasReadableTable: {
+            type: Type.BOOLEAN,
+            description:
+              'true hanya jika gambar benar-benar memperlihatkan tulisan atau tabel angka STMJIC yang terbaca; false jika gambar kosong, polos, gelap, atau buram.',
+          },
+          summaryNote: {
+            type: Type.STRING,
+            description:
+              'Ringkasan singkat 1 kalimat dalam bahasa Indonesia tentang apa yang benar-benar terlihat di foto.',
+          },
+          hasSeparateSdkColumn: {
+            type: Type.BOOLEAN,
+            description:
+              'true jika di foto terlihat kolom SDK yang terpisah dari kolom C, false jika hanya ada kolom C (mis. header hanya S T M J I C).',
+          },
+          rows: {
+            type: Type.ARRAY,
+            description: 'Daftar baris nomor dan jumlah kode item yang benar-benar terlihat di foto (kosong [] jika hasReadableTable false).',
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                rowNo: {
+                  type: Type.INTEGER,
+                  description: 'Nomor urut anggota/baris pada buku kas.',
                 },
-              },
-              {
-                text: prompt,
-              },
-            ],
-          },
-        ],
-        config: {
-          thinkingConfig: {
-            thinkingLevel:
-              scanMode === 'accurate'
-                ? ThinkingLevel.MEDIUM
-                : ThinkingLevel.LOW,
-          },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              summaryNote: {
-                type: Type.STRING,
-                description:
-                  'Ringkasan singkat 1 kalimat dalam bahasa Indonesia tentang hasil pembacaan foto.',
-              },
-              hasSeparateSdkColumn: {
-                type: Type.BOOLEAN,
-                description:
-                  'true jika di foto terlihat kolom SDK yang terpisah dari kolom C, false jika hanya ada kolom C.',
-              },
-              rows: {
-                type: Type.ARRAY,
-                description: 'Daftar baris nomor dan jumlah kode item yang terbaca.',
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    rowNo: {
-                      type: Type.INTEGER,
-                      description: 'Nomor urut anggota/baris pada buku kas.',
+                matchedName: {
+                  type: Type.STRING,
+                  description: 'Nama yang terbaca di foto jika ada.',
+                },
+                columnCText: {
+                  type: Type.STRING,
+                  description:
+                    'Teks atau angka mentah persis di kolom C (contoh: "1", "cup", "1 cup", "sdk", "2 sdk", atau "" jika kolom C kosong).',
+                },
+                quantities: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      code: { type: Type.STRING },
+                      qty: { type: Type.INTEGER },
                     },
-                    matchedName: {
-                      type: Type.STRING,
-                      description: 'Nama yang terbaca di foto jika ada.',
-                    },
-                    columnCText: {
-                      type: Type.STRING,
-                      description:
-                        'Teks atau angka mentah persis di kolom C (contoh: "1", "cup", "1 cup", "sdk", "2 sdk"). Kosongkan jika kolom C kosong.',
-                    },
-                    quantities: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          code: { type: Type.STRING },
-                          qty: { type: Type.INTEGER },
-                        },
-                        required: ['code', 'qty'],
-                      },
-                    },
+                    required: ['code', 'qty'],
                   },
-                  required: ['rowNo', 'quantities'],
                 },
               },
+              required: ['rowNo', 'columnCText', 'quantities'],
             },
-            required: ['rows'],
           },
         },
-      });
+        required: ['hasReadableTable', 'hasSeparateSdkColumn', 'rows'],
+      };
 
-      const rawText = response.text?.trim() ?? '';
-      let parsed: {
-        summaryNote?: unknown;
-        hasSeparateSdkColumn?: unknown;
-        rows?: unknown;
-      } = {};
-      try {
-        parsed = JSON.parse(rawText) as {
-          summaryNote?: unknown;
-          hasSeparateSdkColumn?: unknown;
-          rows?: unknown;
-        };
-      } catch {
-        res.status(502).json({
-          error: 'Hasil pembacaan AI tidak dapat diproses. Coba foto ulang dengan cahaya lebih jelas.',
+      const attempts: Array<{
+        model: string;
+        thinkingLevel: ThinkingLevel;
+        timeoutMs: number;
+      }> =
+        scanMode === 'accurate'
+          ? [
+              {
+                model: 'gemini-3.1-flash-lite',
+                thinkingLevel: ThinkingLevel.MEDIUM,
+                timeoutMs: PRIMARY_TIMEOUT_MS,
+              },
+              {
+                model: 'gemini-4-hydrogen',
+                thinkingLevel: ThinkingLevel.LOW,
+                timeoutMs: FALLBACK_TIMEOUT_MS,
+              },
+            ]
+          : [
+              {
+                model: 'gemini-3.1-flash-lite',
+                thinkingLevel: ThinkingLevel.MINIMAL,
+                timeoutMs: PRIMARY_TIMEOUT_MS,
+              },
+              {
+                model: 'gemini-4-hydrogen',
+                thinkingLevel: ThinkingLevel.LOW,
+                timeoutMs: FALLBACK_TIMEOUT_MS,
+              },
+            ];
+
+      let parsed: Record<string, unknown> | null = null;
+      let usedModel = attempts[0].model;
+      let lastError: unknown = null;
+
+      for (const attempt of attempts) {
+        try {
+          const response = await withTimeout(
+            ai.models.generateContent({
+              model: attempt.model,
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: rawMime,
+                        data: cleanBase64,
+                      },
+                    },
+                    {
+                      text: prompt,
+                    },
+                  ],
+                },
+              ],
+              config: {
+                systemInstruction:
+                  'Kamu pembaca OCR tabel pembukuan DIAMOND. Ekstrak HANYA angka dan teks yang benar-benar tampak pada gambar. Jika gambar kosong/polos atau tidak memuat angka tabel, wajib set hasReadableTable=false dan rows=[].',
+                thinkingConfig: {
+                  thinkingLevel: attempt.thinkingLevel,
+                },
+                responseMimeType: 'application/json',
+                responseSchema,
+              },
+            }),
+            attempt.timeoutMs,
+            attempt.model
+          );
+
+          const rawText = response.text?.trim() ?? '';
+          const jsonObj = parseJsonLenient(rawText);
+          if (!jsonObj) {
+            throw new Error(`Respons JSON kosong/tidak valid dari ${attempt.model}`);
+          }
+          parsed = jsonObj;
+          usedModel = attempt.model;
+          break;
+        } catch (attemptErr) {
+          lastError = attemptErr;
+          const status = extractErrStatus(attemptErr);
+          console.error(
+            `[scan-stmjic] attempt ${attempt.model} failed (status ${status}):`,
+            extractErrMessage(attemptErr)
+          );
+          if (status === 400 || status === 401 || status === 403) {
+            break;
+          }
+        }
+      }
+
+      if (!parsed) {
+        const status = extractErrStatus(lastError);
+        const msg = extractErrMessage(lastError);
+        if (status === 429) {
+          res.status(429).json({
+            error: 'Kuota/layanan pembacaan foto AI sedang penuh. Tunggu sebentar lalu coba lagi.',
+          });
+          return;
+        }
+        if (status === 401 || status === 403) {
+          res.status(500).json({
+            error: 'Akses API AI ditolak atau API key belum valid di Settings > Secrets.',
+          });
+          return;
+        }
+        if (status === 408) {
+          res.status(500).json({
+            error: 'Proses pembacaan foto terlalu lama (timeout). Coba mode AI Cepat atau foto yang lebih dekat/terang.',
+          });
+          return;
+        }
+        res.status(500).json({
+          error:
+            msg.includes('JSON')
+              ? 'Hasil pembacaan AI belum terbaca rapi. Coba foto ulang dengan cahaya lebih jelas.'
+              : 'Layanan AI sedang sibuk atau foto gagal diproses. Silakan coba lagi beberapa detik lagi.',
         });
         return;
       }
 
+      const hasReadableTable = parsed.hasReadableTable !== false;
       const hasSeparateSdkColumn = parsed.hasSeparateSdkColumn === true;
       const cCode = codeMap.get('C');
       const sdkCode = codeMap.get('SDK');
@@ -354,7 +503,8 @@ async function startServer(): Promise<void> {
         { rowNo: number; matchedName?: string; quantities: Record<string, number> }
       >();
 
-      const rawRows = Array.isArray(parsed.rows) ? parsed.rows : [];
+      const rawRows =
+        hasReadableTable && Array.isArray(parsed.rows) ? parsed.rows : [];
       for (const item of rawRows) {
         if (!item || typeof item !== 'object') continue;
         const rowObj = item as Record<string, unknown>;
@@ -404,6 +554,14 @@ async function startServer(): Promise<void> {
               }
             }
           }
+        } else if (
+          !hasSeparateSdkColumn &&
+          cCode &&
+          sdkCode &&
+          (existing.quantities[cCode] || 0) > 0 &&
+          !(existing.quantities[sdkCode] || 0)
+        ) {
+          existing.quantities[sdkCode] = existing.quantities[cCode];
         }
 
         if (Object.keys(existing.quantities).length > 0) {
@@ -432,23 +590,18 @@ async function startServer(): Promise<void> {
 
       res.json({
         summaryNote,
+        model: usedModel,
         elapsedMs: Date.now() - startedAt,
         rows,
       });
     } catch (err) {
       console.error('[scan-stmjic] error:', err);
-      const status =
-        typeof err === 'object' &&
-        err !== null &&
-        'status' in err &&
-        typeof (err as { status?: unknown }).status === 'number'
-          ? (err as { status: number }).status
-          : 500;
+      const status = extractErrStatus(err);
       const clientMessage =
         status === 429
           ? 'Layanan pembacaan foto sedang sibuk. Tunggu sebentar lalu coba lagi.'
           : 'Terjadi kesalahan saat memproses foto di server. Silakan coba lagi.';
-      res.status(status >= 400 && status < 600 ? status : 500).json({
+      res.status(status === 429 || status === 400 ? status : 500).json({
         error: clientMessage,
       });
     }
