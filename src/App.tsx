@@ -284,51 +284,106 @@ function mergeAutoRowNotes(
   return [...rowLines, ...nonAutoLines].join('\n').slice(0, 2000);
 }
 
-function applyDailyRollover(currentState: LedgerState): LedgerState {
-  const today = getLocalTodayDate();
+interface DailyRolloverResult {
+  nextState: LedgerState;
+  createdNewSheet: boolean;
+  switchedSheet: boolean;
+  today: string;
+  currentMonthKey: string;
+  isFirstOfMonth: boolean;
+}
+
+function computeDailyRollover(
+  currentState: LedgerState,
+  opts: {
+    today: string;
+    lastRollover: string | null;
+    lastMonthlyReset: string | null;
+    deletedToday: boolean;
+  }
+): DailyRolloverResult {
+  const { today, lastRollover, lastMonthlyReset, deletedToday } = opts;
   const currentMonthKey = today.slice(0, 7);
   const isFirstOfMonth = today.endsWith('-01');
+  const needsMonthlyReset = isFirstOfMonth && lastMonthlyReset !== currentMonthKey;
+  const existingTodaySheet = currentState.sheets.find((s) => s.date === today);
+
+  if (
+    lastRollover === today &&
+    (existingTodaySheet || deletedToday) &&
+    !needsMonthlyReset
+  ) {
+    return {
+      nextState: currentState,
+      createdNewSheet: false,
+      switchedSheet: false,
+      today,
+      currentMonthKey,
+      isFirstOfMonth,
+    };
+  }
+
+  if (existingTodaySheet) {
+    const switchedSheet = currentState.activeSheetId !== existingTodaySheet.id;
+    return {
+      nextState: switchedSheet
+        ? {
+            ...currentState,
+            activeSheetId: existingTodaySheet.id,
+          }
+        : currentState,
+      createdNewSheet: false,
+      switchedSheet,
+      today,
+      currentMonthKey,
+      isFirstOfMonth,
+    };
+  }
+
+  if (deletedToday) {
+    return {
+      nextState: currentState,
+      createdNewSheet: false,
+      switchedSheet: false,
+      today,
+      currentMonthKey,
+      isFirstOfMonth,
+    };
+  }
+
+  // Create a fresh sheet for the new day/month (carries forward Sisa Akhir -> Sisa & Sisa Es Cream; STMJIC & notes reset to empty)
+  const newBlankSheet = createBlankSheetForDate(today, currentState);
+  return {
+    nextState: {
+      ...currentState,
+      sheets: [newBlankSheet, ...currentState.sheets],
+      activeSheetId: newBlankSheet.id,
+    },
+    createdNewSheet: true,
+    switchedSheet: true,
+    today,
+    currentMonthKey,
+    isFirstOfMonth,
+  };
+}
+
+function applyDailyRollover(currentState: LedgerState): LedgerState {
+  const today = getLocalTodayDate();
   try {
     const lastRollover = localStorage.getItem(EFFECTIVE_ROLLOVER_KEY);
     const lastMonthlyReset = localStorage.getItem(EFFECTIVE_MONTHLY_RESET_KEY);
     const deletedToday = localStorage.getItem(EFFECTIVE_DELETED_TODAY_KEY) === today;
-    const needsMonthlyReset = isFirstOfMonth && lastMonthlyReset !== currentMonthKey;
-
-    const existingTodaySheet = currentState.sheets.find((s) => s.date === today);
-
-    if (
-      lastRollover === today &&
-      (existingTodaySheet || deletedToday) &&
-      !needsMonthlyReset
-    ) {
-      return currentState;
-    }
-
+    const result = computeDailyRollover(currentState, {
+      today,
+      lastRollover,
+      lastMonthlyReset,
+      deletedToday,
+    });
     localStorage.setItem(EFFECTIVE_ROLLOVER_KEY, today);
-    if (isFirstOfMonth || !lastMonthlyReset) {
-      localStorage.setItem(EFFECTIVE_MONTHLY_RESET_KEY, currentMonthKey);
+    if (result.isFirstOfMonth || !lastMonthlyReset) {
+      localStorage.setItem(EFFECTIVE_MONTHLY_RESET_KEY, result.currentMonthKey);
     }
-
-    if (existingTodaySheet) {
-      return currentState.activeSheetId === existingTodaySheet.id
-        ? currentState
-        : {
-            ...currentState,
-            activeSheetId: existingTodaySheet.id,
-          };
-    }
-
-    if (deletedToday) {
-      return currentState;
-    }
-
-    // Create a fresh sheet for the new day/month (carries forward Sisa Akhir -> Sisa & Sisa Es Cream; STMJIC & notes reset to empty)
-    const newBlankSheet = createBlankSheetForDate(today, currentState);
-    return {
-      ...currentState,
-      sheets: [newBlankSheet, ...currentState.sheets],
-      activeSheetId: newBlankSheet.id,
-    };
+    return result.nextState;
   } catch {
     return currentState;
   }
@@ -488,14 +543,18 @@ export default function App() {
 
   const stateRef = useRef<LedgerState>(state);
   stateRef.current = state;
+  const syncStatusRef = useRef<CloudSyncStatus>(syncStatus);
+  syncStatusRef.current = syncStatus;
   const remoteConfigRef = useRef<RemoteLedgerConfig | null>(remoteConfig);
   remoteConfigRef.current = remoteConfig;
   const dirtySheetIdsRef = useRef<Set<string>>(new Set());
   const dirtyCashbookMonthsRef = useRef<Set<string>>(new Set());
   const dirtyConfigRef = useRef<boolean>(false);
   const flushTimerRef = useRef<number | null>(null);
+  const pendingImmediateFlushRef = useRef<boolean>(false);
   const isFlushingRef = useRef<boolean>(false);
   const syncedRevsRef = useRef<Map<string, number>>(new Map());
+  const configSnapshotSeqRef = useRef<number>(0);
   const initialCloudMigrationAttemptedRef = useRef<boolean>(false);
   const lastRemoteActiveSheetIdRef = useRef<string | null>(null);
 
@@ -608,27 +667,6 @@ export default function App() {
         latestIndex = fetched.sheetIndex;
       }
 
-      if (configDirty) {
-        await saveConfigToCloud(
-          {
-            itemConfigs: currentState.itemConfigs,
-            members: currentState.members,
-            qrisConfig: currentState.qrisConfig,
-            activeSheetId: currentState.activeSheetId,
-            sheetIndex: latestIndex,
-          },
-          user.uid
-        );
-        dirtyConfigRef.current = false;
-        if (remoteConfigRef.current) {
-          remoteConfigRef.current = {
-            ...remoteConfigRef.current,
-            activeSheetId: currentState.activeSheetId,
-            sheetIndex: latestIndex,
-          };
-        }
-      }
-
       for (const sheetId of dirtySheets) {
         const sheet = currentState.sheets.find((s) => s.id === sheetId);
         if (!sheet) {
@@ -645,6 +683,7 @@ export default function App() {
         if (entry) {
           syncedRevsRef.current.set(sheet.id, entry.rev);
         }
+        configSnapshotSeqRef.current += 1;
         if (remoteConfigRef.current) {
           remoteConfigRef.current = {
             ...remoteConfigRef.current,
@@ -656,6 +695,28 @@ export default function App() {
           };
         }
         dirtySheetIdsRef.current.delete(sheetId);
+      }
+
+      if (configDirty) {
+        await saveConfigToCloud(
+          {
+            itemConfigs: currentState.itemConfigs,
+            members: currentState.members,
+            qrisConfig: currentState.qrisConfig,
+            activeSheetId: currentState.activeSheetId,
+            sheetIndex: latestIndex,
+          },
+          user.uid
+        );
+        dirtyConfigRef.current = false;
+        configSnapshotSeqRef.current += 1;
+        if (remoteConfigRef.current) {
+          remoteConfigRef.current = {
+            ...remoteConfigRef.current,
+            activeSheetId: currentState.activeSheetId,
+            sheetIndex: latestIndex,
+          };
+        }
       }
 
       for (const monthKey of dirtyCashbooks) {
@@ -703,10 +764,18 @@ export default function App() {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
       }
+      setSyncStatus('syncing');
       if (opts.immediate) {
-        void flushCloudWrites();
+        // Defer until React commits the latest state so flushCloudWrites never reads stale stateRef.current
+        pendingImmediateFlushRef.current = true;
+        flushTimerRef.current = window.setTimeout(() => {
+          flushTimerRef.current = null;
+          if (pendingImmediateFlushRef.current) {
+            pendingImmediateFlushRef.current = false;
+            void flushCloudWrites();
+          }
+        }, 60);
       } else {
-        setSyncStatus('syncing');
         flushTimerRef.current = window.setTimeout(() => {
           flushTimerRef.current = null;
           void flushCloudWrites();
@@ -715,6 +784,19 @@ export default function App() {
     },
     [flushCloudWrites]
   );
+
+  // Flush immediate cloud writes strictly after React commits updated state
+  useEffect(() => {
+    stateRef.current = state;
+    if (pendingImmediateFlushRef.current && canWriteCloudRef.current) {
+      pendingImmediateFlushRef.current = false;
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      void flushCloudWrites();
+    }
+  }, [state, flushCloudWrites]);
 
   // Firebase Auth listener (disabled in isolated store mode)
   useEffect(() => {
@@ -830,6 +912,7 @@ export default function App() {
         }
 
         ensureLocalBackupSaved();
+        const snapshotSeq = ++configSnapshotSeqRef.current;
         remoteConfigRef.current = config;
         setRemoteConfig(config);
 
@@ -866,7 +949,7 @@ export default function App() {
           }
         }
 
-        if (cancelled) return;
+        if (cancelled || snapshotSeq !== configSnapshotSeqRef.current) return;
 
         setState((prev) => {
           const mergedMap = new Map<string, LedgerSheet>();
@@ -909,6 +992,8 @@ export default function App() {
           const shouldFollowRemoteActive =
             hasRemoteActive &&
             dirtySheetIdsRef.current.size === 0 &&
+            !dirtyConfigRef.current &&
+            !isFlushingRef.current &&
             (!keepCurrentActive ||
               (!canWriteCloudRef.current && (isFirstRemoteSync || remoteActiveChanged)));
 
@@ -963,7 +1048,7 @@ export default function App() {
 
     const fallbackTimer = window.setTimeout(() => {
       if (!cancelled) setCloudSyncSettled(true);
-    }, 2500);
+    }, 4000);
 
     return () => {
       cancelled = true;
@@ -1168,45 +1253,61 @@ export default function App() {
     if (!cloudSyncSettled) return;
 
     const checkDayRollover = () => {
+      // Wait until initial Firestore config download settles before rolling over
+      if (!IS_ISOLATED_STORE && syncStatusRef.current === 'connecting') return;
       // If connected to shared Firestore ledger, only the verified Admin creates & pushes the next-day sheet
       if (!IS_ISOLATED_STORE && remoteConfig && !canWriteCloudRef.current) return;
       // In local-only mode on main store, require admin unlock before mutating
       if (!IS_ISOLATED_STORE && !remoteConfig && !isAdmin) return;
 
       const today = getLocalTodayDate();
-      const currentMonthKey = today.slice(0, 7);
+      let lastRollover: string | null = null;
+      let lastMonthlyReset: string | null = null;
+      let deletedToday = false;
       try {
-        const deletedToday = localStorage.getItem(EFFECTIVE_DELETED_TODAY_KEY) === today;
-        const alreadyHasToday = stateRef.current.sheets.some((s) => s.date === today);
-        const needsMonthlyReset =
-          today.endsWith('-01') &&
-          localStorage.getItem(EFFECTIVE_MONTHLY_RESET_KEY) !== currentMonthKey;
-        if (
-          localStorage.getItem(EFFECTIVE_ROLLOVER_KEY) === today &&
-          (alreadyHasToday || deletedToday) &&
-          !needsMonthlyReset
-        ) {
-          return;
-        }
+        lastRollover = localStorage.getItem(EFFECTIVE_ROLLOVER_KEY);
+        lastMonthlyReset = localStorage.getItem(EFFECTIVE_MONTHLY_RESET_KEY);
+        deletedToday = localStorage.getItem(EFFECTIVE_DELETED_TODAY_KEY) === today;
       } catch {
         return;
       }
-      setState((prev) => {
-        const next = applyDailyRollover(prev);
-        if (
-          next !== prev &&
-          canWriteCloudRef.current &&
-          next.sheets[0] &&
-          !prev.sheets.some((s) => s.id === next.sheets[0].id)
-        ) {
+
+      const prev = stateRef.current;
+      const result = computeDailyRollover(prev, {
+        today,
+        lastRollover,
+        lastMonthlyReset,
+        deletedToday,
+      });
+
+      try {
+        localStorage.setItem(EFFECTIVE_ROLLOVER_KEY, today);
+        if (result.isFirstOfMonth || !lastMonthlyReset) {
+          localStorage.setItem(EFFECTIVE_MONTHLY_RESET_KEY, result.currentMonthKey);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      if (result.nextState === prev) return;
+
+      stateRef.current = result.nextState;
+      setState(result.nextState);
+
+      if (canWriteCloudRef.current) {
+        if (result.createdNewSheet && result.nextState.sheets[0]) {
           scheduleCloudSync({
-            sheetId: next.sheets[0].id,
+            sheetId: result.nextState.sheets[0].id,
+            config: true,
+            immediate: true,
+          });
+        } else if (result.switchedSheet) {
+          scheduleCloudSync({
             config: true,
             immediate: true,
           });
         }
-        return next;
-      });
+      }
     };
 
     checkDayRollover();
@@ -1219,7 +1320,7 @@ export default function App() {
       window.removeEventListener('focus', checkDayRollover);
       document.removeEventListener('visibilitychange', checkDayRollover);
     };
-  }, [cloudSyncSettled, isAdmin, canWriteCloud, remoteConfig, scheduleCloudSync]);
+  }, [cloudSyncSettled, isAdmin, canWriteCloud, remoteConfig, syncStatus, scheduleCloudSync]);
 
   const activeSheet = useMemo(() => {
     return (
