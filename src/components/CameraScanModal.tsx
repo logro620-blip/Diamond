@@ -16,11 +16,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { ItemCodeConfig, LedgerRow, MemberProfile } from '../types/ledger';
+import { formatRupiah } from '../data/initialData';
 
 export interface ScannedRowDraft {
   id: string;
   rowNo: number;
   quantities: Record<string, number>;
+  bayar: number;
 }
 
 export type ScanSpeedMode = 'fast' | 'accurate';
@@ -32,6 +34,7 @@ interface ApiScanResponse {
     rowNo: number;
     matchedName?: string;
     quantities: Array<{ code: string; qty: number }>;
+    bayar?: number;
   }>;
   error?: string;
 }
@@ -43,7 +46,11 @@ interface CameraScanModalProps {
   members: MemberProfile[];
   sheetRows: LedgerRow[];
   onApply: (
-    entries: Array<{ rowNo: number; quantities: Record<string, number> }>,
+    entries: Array<{
+      rowNo: number;
+      quantities: Record<string, number>;
+      bayar?: number;
+    }>,
     mode: 'add' | 'replace'
   ) => void;
 }
@@ -380,6 +387,7 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
           id: `scan-${Date.now()}-${idx}`,
           rowNo: r.rowNo,
           quantities: qtyRecord,
+          bayar: Math.max(0, Math.round(Number(r.bayar) || 0)),
         };
       });
 
@@ -497,6 +505,16 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
     );
   };
 
+  const handleUpdateDraftBayar = (id: string, value: string) => {
+    const digits = value.replace(/\D/g, '');
+    const parsed = digits
+      ? Math.max(0, Math.min(100_000_000, parseInt(digits, 10) || 0))
+      : 0;
+    setDraftRows((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, bayar: parsed } : d))
+    );
+  };
+
   const handleRemoveDraftRow = (id: string) => {
     setDraftRows((prev) => prev.filter((d) => d.id !== id));
   };
@@ -511,6 +529,7 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
         id: `manual-${Date.now()}`,
         rowNo: candidate,
         quantities: {},
+        bayar: 0,
       },
     ]);
     setHasScannedOnce(true);
@@ -520,6 +539,11 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
     (sum, d) =>
       sum +
       itemConfigs.reduce((rowSum, c) => rowSum + (d.quantities[c.code] || 0), 0),
+    0
+  );
+
+  const totalDetectedBayar = draftRows.reduce(
+    (sum, d) => sum + (d.bayar || 0),
     0
   );
 
@@ -533,19 +557,24 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
             cleaned[c.code] = val;
           }
         }
+        const cleanedBayar = Math.max(0, Math.round(d.bayar || 0));
         return {
           rowNo: d.rowNo,
           quantities: cleaned,
+          bayar: cleanedBayar,
         };
       })
       .filter((entry) =>
         applyMode === 'replace'
           ? true
-          : Object.values(entry.quantities).some((v) => v > 0)
+          : Object.values(entry.quantities).some((v) => v > 0) ||
+            entry.bayar > 0
       );
 
     if (validEntries.length === 0) {
-      setScanError('Tidak ada jumlah item STMJIC yang siap diterapkan.');
+      setScanError(
+        'Tidak ada item STMJIC atau nominal Bayar yang siap diterapkan.'
+      );
       return;
     }
 
@@ -564,10 +593,10 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-base font-semibold text-slate-900 truncate">
-                Scan Kamera ke Data STMJIC
+                Scan Kamera ke STMJIC &amp; Bayar
               </h3>
               <p className="text-xs text-slate-500 truncate">
-                Foto catatan atau tabel harian untuk mengisi kolom S, T, M, J, I, C secara otomatis
+                Foto buku catatan atau tabel aplikasi untuk mengisi kolom S, T, M, J, I, C dan Bayar (kolom ke-3 kanan) otomatis
               </p>
             </div>
           </div>
@@ -732,8 +761,8 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-600">
                   {isScanning
-                    ? `AI (${scanSpeedMode === 'fast' ? 'Mode Cepat' : 'Mode Teliti'}) sedang membaca angka...`
-                    : 'Foto siap dipindai ke kolom STMJIC'}
+                    ? `AI (${scanSpeedMode === 'fast' ? 'Mode Cepat' : 'Mode Teliti'}) sedang membaca angka STMJIC & Bayar...`
+                    : 'Foto siap dipindai ke kolom STMJIC & Bayar'}
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -792,10 +821,10 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
             <div className="border-2 border-dashed border-slate-200 rounded-xl p-6 text-center bg-slate-50/70 space-y-2">
               <Camera className="w-8 h-8 text-blue-700 mx-auto" />
               <div className="text-sm font-medium text-slate-800">
-                Ambil atau pilih foto daftar pengambilan es krim / catatan STMJIC
+                Ambil atau pilih foto daftar pengambilan es krim / catatan STMJIC &amp; Bayar
               </div>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                AI Cepat membaca otomatis begitu foto diambil atau dipilih. Pastikan nomor urut (1–60) atau nama serta angka kode (S, T, M, J, I, C) terlihat jelas.
+                AI Cepat membaca otomatis begitu foto diambil atau dipilih. Pastikan nomor urut, angka STMJIC, dan kolom Bayar (kolom ke-3 sebelah kanan STMJIC) terlihat jelas.
               </p>
             </div>
           )}
@@ -814,6 +843,7 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
                 <div className="space-y-0.5">
                   <div className="text-xs font-semibold text-slate-900">
                     Hasil Pembacaan ({draftRows.length} nomor · {totalDetectedUnits} item
+                    {totalDetectedBayar > 0 ? ` · Bayar Rp ${formatRupiah(totalDetectedBayar)}` : ''}
                     {lastElapsedMs !== null ? ` · ${(lastElapsedMs / 1000).toFixed(1)} dtk` : ''})
                   </div>
                   {summaryNote && (
@@ -879,6 +909,9 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
                             {cfg.code}
                           </th>
                         ))}
+                        <th className="py-2 px-2 text-right font-semibold whitespace-nowrap">
+                          Bayar
+                        </th>
                         <th className="py-2 px-2 text-center font-semibold w-10">
                           Hapus
                         </th>
@@ -931,6 +964,21 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
                               </td>
                             );
                           })}
+                          <td className="py-1.5 px-1.5 text-right whitespace-nowrap">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={
+                                draft.bayar > 0 ? formatRupiah(draft.bayar) : ''
+                              }
+                              placeholder="0"
+                              onChange={(e) =>
+                                handleUpdateDraftBayar(draft.id, e.target.value)
+                              }
+                              aria-label={`Nominal Bayar nomor ${draft.rowNo}`}
+                              className="w-24 py-1 px-2 text-right font-mono text-xs tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
+                            />
+                          </td>
                           <td className="py-1.5 px-2 text-center">
                             <button
                               type="button"
@@ -950,8 +998,8 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
 
               <div className="px-4 py-2.5 bg-blue-50/60 border-t border-slate-200 text-[11px] text-slate-600">
                 {applyMode === 'add'
-                  ? 'Mode Tambahkan: jumlah hasil scan akan ditambahkan ke angka STMJIC yang sudah ada di lembar aktif.'
-                  : 'Mode Timpa / Ganti: kolom STMJIC pada nomor yang terpilih akan diganti persis sesuai angka di tabel hasil ini.'}
+                  ? 'Mode Tambahkan: jumlah hasil scan akan ditambahkan ke angka STMJIC dan nominal Bayar yang sudah ada di lembar aktif.'
+                  : 'Mode Timpa / Ganti: kolom STMJIC dan Bayar pada nomor yang terpilih akan diganti persis sesuai angka di tabel hasil ini.'}
               </div>
             </div>
           )}
@@ -973,7 +1021,7 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Check className="w-4 h-4" />
-            Terapkan ke STMJIC
+            Terapkan ke Tabel
           </button>
         </div>
       </div>

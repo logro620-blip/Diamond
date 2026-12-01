@@ -1436,37 +1436,48 @@ export default function App() {
   };
 
   const handleApplyCameraScan = (
-    entries: Array<{ rowNo: number; quantities: Record<string, number> }>,
+    entries: Array<{
+      rowNo: number;
+      quantities: Record<string, number>;
+      bayar?: number;
+    }>,
     mode: 'add' | 'replace'
   ) => {
     if (!isAdmin || entries.length === 0) return;
-    const entryMap = new Map<number, Record<string, number>>();
+    const entryMap = new Map<
+      number,
+      { quantities: Record<string, number>; bayar: number }
+    >();
     for (const entry of entries) {
-      entryMap.set(entry.rowNo, entry.quantities);
+      entryMap.set(entry.rowNo, {
+        quantities: entry.quantities,
+        bayar: Math.max(0, Math.round(Number(entry.bayar) || 0)),
+      });
     }
 
     updateActiveSheet((sheet) => ({
       ...sheet,
       rows: sheet.rows.map((row) => {
-        const scannedQty = entryMap.get(row.rowNo);
-        if (!scannedQty) return row;
+        const scanned = entryMap.get(row.rowNo);
+        if (!scanned) return row;
 
         if (mode === 'replace') {
           const nextQuantities: Record<string, number> = { ...row.quantities };
           for (const cfg of state.itemConfigs) {
             nextQuantities[cfg.code] = Math.max(
               0,
-              Math.round(scannedQty[cfg.code] || 0)
+              Math.round(scanned.quantities[cfg.code] || 0)
             );
           }
           return {
             ...row,
             quantities: nextQuantities,
+            bayar: scanned.bayar,
           };
         }
 
         const nextQuantities: Record<string, number> = { ...row.quantities };
-        for (const [code, qty] of Object.entries(scannedQty)) {
+        for (const [code, qty] of Object.entries(scanned.quantities)) {
           if (qty > 0) {
             nextQuantities[code] = (nextQuantities[code] || 0) + qty;
           }
@@ -1474,6 +1485,10 @@ export default function App() {
         return {
           ...row,
           quantities: nextQuantities,
+          bayar:
+            scanned.bayar > 0
+              ? Math.max(0, Math.round((row.bayar || 0) + scanned.bayar))
+              : row.bayar,
         };
       }),
     }));

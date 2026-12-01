@@ -57,6 +57,13 @@ interface ScanResponseRow {
   rowNo: number;
   matchedName?: string;
   quantities: ScanResponseQuantity[];
+  bayar?: number;
+}
+
+function normalizeBayarValue(raw: unknown): number {
+  const num = Math.round(Number(raw));
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.min(100_000_000, num);
 }
 
 function sanitizeText(raw: unknown, maxLen: number): string {
@@ -305,14 +312,14 @@ async function startServer(): Promise<void> {
           : `Nomor baris valid: 1-${maxRowNo}`;
 
       const prompt = [
-        'Baca foto catatan/tabel penjualan "DIAMOND" dan ekstrak jumlah item STMJIC per nomor baris (No.).',
+        'Baca foto catatan/tabel penjualan "DIAMOND" (atau tangkapan layar tabel aplikasi) dan ekstrak jumlah item STMJIC serta nominal Bayar per nomor baris (No.).',
         `Kode valid: ${codeLegend}.`,
         `Rentang nomor valid: 1-${maxRowNo}. Daftar nama: ${memberLegend}.`,
         'Aturan wajib:',
         '1. HANYA masukkan baris yang angka/tulisannya BENAR-BENAR terlihat jelas pada gambar. Jika gambar kosong, buram, atau tidak memuat tabel/angka STMJIC, kembalikan hasReadableTable=false dan rows=[]. Dilarang mengarang atau menebak data.',
         '2. Cocokkan baris ke "rowNo" (angka bulat) berdasarkan nomor baris atau nama di foto. Perhatikan garis vertikal kolom (S, T, M, J, I, C) agar angka tidak bergeser kolom walau ada sel kosong di sebelah kirinya. Jika terlihat baris total di bawah tabel, gunakan untuk memverifikasi kolom I vs C.',
         '3. Kolom C & SDK: periksa header tabel foto apakah ada kolom SDK terpisah. Jika tidak ada kolom SDK terpisah, set hasSeparateSdkColumn=false. Di kolom C: tulisan "cup" (mis. "cup"/"1 cup"/"2 cup") hanya isi C; tulisan "sdk" hanya isi SDK; angka polos (mis. "1") tanpa kata cup/sdk isi C dan SDK dengan angka sama. Selalu isi "columnCText" persis sesuai isi sel kolom C (atau "" jika kosong).',
-        '4. Abaikan nominal Rp, Sisa, Bayar, atau Total Tagihan; hanya ambil qty integer > 0.',
+        '4. Kolom Bayar (kolom ke-3 di sebelah kanan area STMJIC): di sebelah kanan kolom STMJIC pada buku catatan terdapat hingga 3 kolom nominal uang — kolom ke-1 (Sisa), kolom ke-2 (Total), dan kolom ke-3 paling kanan adalah BAYAR (pada foto layar aplikasi adalah kolom "Bayar"). Ambil HANYA nominal dari kolom ke-3 sebelah kanan STMJIC / kolom Bayar tersebut ke field "bayar" sebagai angka Rupiah penuh (contoh: "21.000" -> 21000, "265-000" -> 265000, "40.00" atau "40.000" -> 40000, "100.000" -> 100000). Jika kolom ke-3 / Bayar kosong, isi bayar=0. Jangan mengambil kolom ke-1 (Sisa) atau kolom ke-2 (Total).',
       ].join('\n');
 
       const ai = getGeminiClient(apiKey);
@@ -322,7 +329,7 @@ async function startServer(): Promise<void> {
           hasReadableTable: {
             type: Type.BOOLEAN,
             description:
-              'true hanya jika gambar benar-benar memperlihatkan tulisan atau tabel angka STMJIC yang terbaca; false jika gambar kosong, polos, gelap, atau buram.',
+              'true hanya jika gambar benar-benar memperlihatkan tulisan atau tabel angka STMJIC/Bayar yang terbaca; false jika gambar kosong, polos, gelap, atau buram.',
           },
           summaryNote: {
             type: Type.STRING,
@@ -336,7 +343,7 @@ async function startServer(): Promise<void> {
           },
           rows: {
             type: Type.ARRAY,
-            description: 'Daftar baris nomor dan jumlah kode item yang benar-benar terlihat di foto (kosong [] jika hasReadableTable false).',
+            description: 'Daftar baris nomor, jumlah kode item, dan nominal Bayar yang benar-benar terlihat di foto (kosong [] jika hasReadableTable false).',
             items: {
               type: Type.OBJECT,
               properties: {
@@ -353,6 +360,11 @@ async function startServer(): Promise<void> {
                   description:
                     'Teks atau angka mentah persis di kolom C (contoh: "1", "cup", "1 cup", "sdk", "2 sdk", atau "" jika kolom C kosong).',
                 },
+                bayar: {
+                  type: Type.INTEGER,
+                  description:
+                    'Nominal pembayaran Rupiah penuh dari kolom ke-3 sebelah kanan STMJIC (atau kolom Bayar di aplikasi), mis. 21000 untuk "21.000", 100000 untuk "100.000", atau 0 jika kosong.',
+                },
                 quantities: {
                   type: Type.ARRAY,
                   items: {
@@ -365,7 +377,7 @@ async function startServer(): Promise<void> {
                   },
                 },
               },
-              required: ['rowNo', 'columnCText', 'quantities'],
+              required: ['rowNo', 'columnCText', 'bayar', 'quantities'],
             },
           },
         },
@@ -500,7 +512,12 @@ async function startServer(): Promise<void> {
 
       const mergedByRow = new Map<
         number,
-        { rowNo: number; matchedName?: string; quantities: Record<string, number> }
+        {
+          rowNo: number;
+          matchedName?: string;
+          quantities: Record<string, number>;
+          bayar: number;
+        }
       >();
 
       const rawRows =
@@ -517,7 +534,13 @@ async function startServer(): Promise<void> {
           rowNo,
           matchedName: sanitizeText(rowObj.matchedName, 80) || undefined,
           quantities: {},
+          bayar: 0,
         };
+
+        const parsedBayar = normalizeBayarValue(rowObj.bayar);
+        if (parsedBayar > 0 && existing.bayar === 0) {
+          existing.bayar = parsedBayar;
+        }
 
         for (const qItem of rawQtys) {
           if (!qItem || typeof qItem !== 'object') continue;
@@ -564,7 +587,7 @@ async function startServer(): Promise<void> {
           existing.quantities[sdkCode] = existing.quantities[cCode];
         }
 
-        if (Object.keys(existing.quantities).length > 0) {
+        if (Object.keys(existing.quantities).length > 0 || existing.bayar > 0) {
           mergedByRow.set(rowNo, existing);
         }
       }
@@ -579,6 +602,7 @@ async function startServer(): Promise<void> {
               code,
               qty,
             })),
+            ...(r.bayar > 0 ? { bayar: r.bayar } : {}),
           })
         );
 
