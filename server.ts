@@ -301,6 +301,11 @@ async function startServer(): Promise<void> {
       const maxRowNo =
         members.length > 0 ? members[members.length - 1].rowNo : 60;
 
+      const standardSlotCodes = new Set(['S', 'T', 'M', 'J', 'I', 'C', 'SDK']);
+      const extraItemCodes = itemCodes.filter(
+        (c) => !standardSlotCodes.has(c.code.toUpperCase())
+      );
+
       const codeLegend = itemCodes
         .map((c) => `${c.code}=${c.label}`)
         .join(', ');
@@ -311,15 +316,39 @@ async function startServer(): Promise<void> {
           ? namedMembers.map((m) => `${m.rowNo}:${m.name}`).join(', ')
           : `Nomor baris valid: 1-${maxRowNo}`;
 
+      const extraCodeRule =
+        extraItemCodes.length > 0
+          ? `Untuk kode tambahan di luar STMJIC/SDK (${extraItemCodes.map((c) => c.code).join(', ')}), masukkan ke "otherQuantities".`
+          : 'Biarkan "otherQuantities" kosong [].';
+
       const prompt = [
-        'Baca foto catatan/tabel penjualan "DIAMOND" (atau tangkapan layar tabel aplikasi) dan ekstrak jumlah item STMJIC serta nominal Bayar per nomor baris (No.).',
-        `Kode valid: ${codeLegend}.`,
+        'Baca foto buku catatan penjualan harian "DIAMOND" (atau tangkapan layar tabel aplikasi) dan salin isi SETIAP KOLOM secara presisi per baris (rowNo).',
+        `Daftar kode item: ${codeLegend}.`,
         `Rentang nomor valid: 1-${maxRowNo}. Daftar nama: ${memberLegend}.`,
-        'Aturan wajib:',
-        '1. HANYA masukkan baris yang angka/tulisannya BENAR-BENAR terlihat jelas pada gambar. Jika gambar kosong, buram, atau tidak memuat tabel/angka STMJIC, kembalikan hasReadableTable=false dan rows=[]. Dilarang mengarang atau menebak data.',
-        '2. Cocokkan baris ke "rowNo" (angka bulat) berdasarkan nomor baris atau nama di foto. Perhatikan garis vertikal kolom (S, T, M, J, I, C) agar angka tidak bergeser kolom walau ada sel kosong di sebelah kirinya. Jika terlihat baris total di bawah tabel, gunakan untuk memverifikasi kolom I vs C.',
-        '3. Kolom C & SDK: periksa header tabel foto apakah ada kolom SDK terpisah. Jika tidak ada kolom SDK terpisah, set hasSeparateSdkColumn=false. Di kolom C: tulisan "cup" (mis. "cup"/"1 cup"/"2 cup") hanya isi C; tulisan "sdk" hanya isi SDK; angka polos (mis. "1") tanpa kata cup/sdk isi C dan SDK dengan angka sama. Selalu isi "columnCText" persis sesuai isi sel kolom C (atau "" jika kosong).',
-        '4. Kolom Bayar (kolom ke-3 di sebelah kanan area STMJIC): di sebelah kanan kolom STMJIC pada buku catatan terdapat hingga 3 kolom nominal uang — kolom ke-1 (Sisa), kolom ke-2 (Total), dan kolom ke-3 paling kanan adalah BAYAR (pada foto layar aplikasi adalah kolom "Bayar"). Ambil HANYA nominal dari kolom ke-3 sebelah kanan STMJIC / kolom Bayar tersebut ke field "bayar" sebagai angka Rupiah penuh (contoh: "21.000" -> 21000, "265-000" -> 265000, "40.00" atau "40.000" -> 40000, "100.000" -> 100000). Jika kolom ke-3 / Bayar kosong, isi bayar=0. Jangan mengambil kolom ke-1 (Sisa) atau kolom ke-2 (Total).',
+        '',
+        'STRUKTUR & PATOKAN GARIS KOLOM (SANGAT PENTING AGAR TIDAK BERGESER):',
+        '- Pada buku catatan bergaris: paling kiri adalah kolom "No" (1, 2, 3, dst). Tepat di sebelah kanan garis vertikal kolom "No" terdapat 6 kotak kolom sempit berurutan: colS (kotak ke-1) | colT (kotak ke-2) | colM (kotak ke-3) | colJ (kotak ke-4) | colI (kotak ke-5) | colC (kotak ke-6).',
+        '- Tepat di sebelah kanan kotak ke-6 (colC) terdapat 3 KOLOM LEBAR berisi nominal uang ribuan (Kolom 1 = Sisa, Kolom 2 = Total, Kolom 3 paling kanan = BAYAR).',
+        '- JANGAN MENGGESER KE KIRI: Banyak baris kolom S (kotak ke-1) KOSONG dan tulisan baru dimulai di kotak ke-2 (T) atau ke-3 (M) atau ke-5 (I). Periksa kelurusan garis vertikal ke header "S T M J I C" dan baris-baris lain yang ada S=1! Jika kotak ke-1 (S) kosong, wajib isi colS="" (JANGAN isi angka dari T ke S).',
+        '- JANGAN MENGGESER KE KANAN KE C: Jika kotak ke-6 (colC, tepat di sebelah kiri kolom uang Sisa) kosong, wajib isi colC="". DILARANG menyalin angka terakhir dari kolom J atau I ke dalam colC.',
+        '',
+        'CIRI TULISAN TANGAN REFERENSI:',
+        '- Angka "1" sering berupa garis miring tipis (/ atau |).',
+        '- Angka "2" sering ditulis cepat meliuk seperti huruf z atau angka 2 miring; bedakan dari "3" (punya dua lengkungan kanan jelas) dan "4" (garis menyudut/terbuka atasnya).',
+        '- Di kolom C (kotak ke-6): tulisan huruf sambung kecil "cup" (atau "1 cup" / "2 cup") berarti Cup saja (bukan angka "1"); tulis colC="cup" (atau "1 cup"). Jika tertulis angka polos "1" atau "2" tanpa kata cup/sdk, tulis "1" atau "2". Jika tertulis "sdk", tulis "sdk".',
+        '- Contoh referensi pembacaan baris yang benar pada buku tulis kotak:',
+        '  * Baris 2 (kotak S kosong, T=2, M=1, J=3, I=1, C kosong, uang ke-3=21.000) -> colS="", colT="2", colM="1", colJ="3", colI="1", colC="", bayar=21000.',
+        '  * Baris 4 (kotak S kosong, T=4, M=1, J=1, I kosong, C=1, uang ke-3=40.000) -> colS="", colT="4", colM="1", colJ="1", colI="", colC="1", bayar=40000.',
+        '  * Baris 15 (S kosong, T kosong, M=1, J=1, I=1, C=1, uang ke-3 kosong) -> colS="", colT="", colM="1", colJ="1", colI="1", colC="1", bayar=0.',
+        '  * Baris 17 (S,T,M,J kosong, I=2, C kosong, uang ke-3=100.000) -> colS="", colT="", colM="", colJ="", colI="2", colC="", bayar=100000.',
+        '  * Baris 19 (S=1, T=2, M=2, J=3, I=1, C tulisan tangan "cup", uang ke-3=172.000) -> colS="1", colT="2", colM="2", colJ="3", colI="1", colC="cup", bayar=172000.',
+        '',
+        'ATURAN LAINNYA:',
+        '1. Jika gambar kosong, gelap, atau tidak memuat tabel angka STMJIC/Bayar, wajib set hasReadableTable=false dan rows=[]. Dilarang mengarang data.',
+        '2. Jika di bawah tabel terlihat baris jumlah per kolom (mis. 12 | 44 | 28 | 36 | 10 | 4), baca dulu sebagai columnTotalsCheck lalu pastikan penempatan setiap angka pada colS..colC konsisten dengan kelurusan kolomnya.',
+        '3. Kolom SDK: jika di header foto hanya ada S T M J I C (tidak ada kolom SDK terpisah), set hasSeparateSdkColumn=false dan colSdk="". Jika foto dari layar aplikasi yang memiliki kolom SDK terpisah, set hasSeparateSdkColumn=true dan isi colSdk sesuai sel SDK.',
+        '4. Kolom Bayar: ambil HANYA nominal dari kolom ke-3 di sebelah kanan STMJIC (atau kolom "Bayar" di foto aplikasi) sebagai angka Rupiah penuh (mis. "21.000"->21000, "265-000"->265000, "40.00"->"40000", "172.000"->172000). Jika kolom ke-3 kosong, isi bayar=0. Jangan mengambil kolom ke-1 (Sisa) atau ke-2 (Total).',
+        `5. ${extraCodeRule}`,
       ].join('\n');
 
       const ai = getGeminiClient(apiKey);
@@ -341,31 +370,62 @@ async function startServer(): Promise<void> {
             description:
               'true jika di foto terlihat kolom SDK yang terpisah dari kolom C, false jika hanya ada kolom C (mis. header hanya S T M J I C).',
           },
+          columnTotalsCheck: {
+            type: Type.STRING,
+            description:
+              'Jika baris total per kolom terlihat di bagian bawah tabel (mis. "S=12, T=44, M=28, J=36, I=10, C=4"), tulis ringkas; jika tidak ada, tulis "".',
+          },
           rows: {
             type: Type.ARRAY,
-            description: 'Daftar baris nomor, jumlah kode item, dan nominal Bayar yang benar-benar terlihat di foto (kosong [] jika hasReadableTable false).',
+            description:
+              'Daftar baris yang memiliki minimal satu angka STMJIC atau Bayar di foto (kosong [] jika hasReadableTable false).',
             items: {
               type: Type.OBJECT,
               properties: {
                 rowNo: {
                   type: Type.INTEGER,
-                  description: 'Nomor urut anggota/baris pada buku kas.',
+                  description: 'Nomor urut baris (No.) pada tabel.',
                 },
                 matchedName: {
                   type: Type.STRING,
-                  description: 'Nama yang terbaca di foto jika ada.',
+                  description: 'Nama yang terbaca di foto jika ada, atau "".',
                 },
-                columnCText: {
+                colS: {
+                  type: Type.STRING,
+                  description: 'Isi sel kolom S (kotak ke-1 setelah No.), "" jika kosong.',
+                },
+                colT: {
+                  type: Type.STRING,
+                  description: 'Isi sel kolom T (kotak ke-2), "" jika kosong.',
+                },
+                colM: {
+                  type: Type.STRING,
+                  description: 'Isi sel kolom M (kotak ke-3), "" jika kosong.',
+                },
+                colJ: {
+                  type: Type.STRING,
+                  description: 'Isi sel kolom J (kotak ke-4), "" jika kosong.',
+                },
+                colI: {
+                  type: Type.STRING,
+                  description: 'Isi sel kolom I (kotak ke-5), "" jika kosong.',
+                },
+                colC: {
                   type: Type.STRING,
                   description:
-                    'Teks atau angka mentah persis di kolom C (contoh: "1", "cup", "1 cup", "sdk", "2 sdk", atau "" jika kolom C kosong).',
+                    'Isi sel kolom C (kotak ke-6 tepat di kiri kolom uang Sisa, mis. "1", "cup", "1 cup", "sdk", atau "" jika kosong).',
+                },
+                colSdk: {
+                  type: Type.STRING,
+                  description:
+                    'Isi sel kolom SDK jika ada kolom SDK terpisah di tabel foto, atau "" jika tidak ada/kosong.',
                 },
                 bayar: {
                   type: Type.INTEGER,
                   description:
-                    'Nominal pembayaran Rupiah penuh dari kolom ke-3 sebelah kanan STMJIC (atau kolom Bayar di aplikasi), mis. 21000 untuk "21.000", 100000 untuk "100.000", atau 0 jika kosong.',
+                    'Nominal Rupiah penuh dari kolom ke-3 sebelah kanan STMJIC (atau kolom Bayar di aplikasi), mis. 21000 untuk "21.000", atau 0 jika kosong.',
                 },
-                quantities: {
+                otherQuantities: {
                   type: Type.ARRAY,
                   items: {
                     type: Type.OBJECT,
@@ -377,7 +437,17 @@ async function startServer(): Promise<void> {
                   },
                 },
               },
-              required: ['rowNo', 'columnCText', 'bayar', 'quantities'],
+              required: [
+                'rowNo',
+                'colS',
+                'colT',
+                'colM',
+                'colJ',
+                'colI',
+                'colC',
+                'colSdk',
+                'bayar',
+              ],
             },
           },
         },
@@ -393,7 +463,7 @@ async function startServer(): Promise<void> {
           ? [
               {
                 model: 'gemini-3.1-flash-lite',
-                thinkingLevel: ThinkingLevel.MEDIUM,
+                thinkingLevel: ThinkingLevel.HIGH,
                 timeoutMs: PRIMARY_TIMEOUT_MS,
               },
               {
@@ -405,7 +475,7 @@ async function startServer(): Promise<void> {
           : [
               {
                 model: 'gemini-3.1-flash-lite',
-                thinkingLevel: ThinkingLevel.MINIMAL,
+                thinkingLevel: ThinkingLevel.MEDIUM,
                 timeoutMs: PRIMARY_TIMEOUT_MS,
               },
               {
@@ -442,7 +512,7 @@ async function startServer(): Promise<void> {
               ],
               config: {
                 systemInstruction:
-                  'Kamu pembaca OCR tabel pembukuan DIAMOND. Ekstrak HANYA angka dan teks yang benar-benar tampak pada gambar. Jika gambar kosong/polos atau tidak memuat angka tabel, wajib set hasReadableTable=false dan rows=[].',
+                  'Kamu pembaca OCR tabel pembukuan DIAMOND berpresisi tinggi. Baca setiap sel kolom sesuai garis vertikalnya (No | S | T | M | J | I | C | Sisa | Total | Bayar) tanpa menggeser angka yang kolom kirinya kosong. Jika gambar kosong/polos atau tidak memuat angka tabel, wajib set hasReadableTable=false dan rows=[].',
                 thinkingConfig: {
                   thinkingLevel: attempt.thinkingLevel,
                 },
@@ -510,6 +580,14 @@ async function startServer(): Promise<void> {
       const cCode = codeMap.get('C');
       const sdkCode = codeMap.get('SDK');
 
+      const parsePlainCellInt = (rawCell: unknown): number => {
+        const txt = sanitizeText(rawCell, 20);
+        if (!txt || txt === '-' || txt === '0') return 0;
+        const m = /(\d+)/.exec(txt);
+        if (!m) return 0;
+        return Math.min(9999, Math.max(0, parseInt(m[1], 10) || 0));
+      };
+
       const mergedByRow = new Map<
         number,
         {
@@ -529,7 +607,6 @@ async function startServer(): Promise<void> {
         if (!Number.isInteger(rowNo) || rowNo < 1 || rowNo > 300) continue;
         if (validRowNos && !validRowNos.has(rowNo)) continue;
 
-        const rawQtys = Array.isArray(rowObj.quantities) ? rowObj.quantities : [];
         const existing = mergedByRow.get(rowNo) ?? {
           rowNo,
           matchedName: sanitizeText(rowObj.matchedName, 80) || undefined,
@@ -542,10 +619,60 @@ async function startServer(): Promise<void> {
           existing.bayar = parsedBayar;
         }
 
-        for (const qItem of rawQtys) {
+        const fixedCols: Array<[string, unknown]> = [
+          ['S', rowObj.colS],
+          ['T', rowObj.colT],
+          ['M', rowObj.colM],
+          ['J', rowObj.colJ],
+          ['I', rowObj.colI],
+        ];
+        for (const [upperCode, cellVal] of fixedCols) {
+          const canonical = codeMap.get(upperCode);
+          if (!canonical) continue;
+          const qty = parsePlainCellInt(cellVal);
+          if (qty > 0) {
+            existing.quantities[canonical] =
+              (existing.quantities[canonical] || 0) + qty;
+          }
+        }
+
+        const colCText = sanitizeText(rowObj.colC, 40);
+        const colSdkText = sanitizeText(rowObj.colSdk, 40);
+        const colSdkQty = parsePlainCellInt(colSdkText);
+
+        if (colCText && (cCode || sdkCode)) {
+          const hasExplicitKeyword = /(?:\b|\d)(?:cup|sdk|sendok)\b/i.test(colCText);
+          if (!hasSeparateSdkColumn || hasExplicitKeyword) {
+            const parsedColC = parseColumnCText(colCText);
+            if (parsedColC) {
+              if (cCode && parsedColC.c > 0) {
+                existing.quantities[cCode] = parsedColC.c;
+              }
+              if (sdkCode) {
+                if (parsedColC.sdk > 0) {
+                  existing.quantities[sdkCode] = parsedColC.sdk;
+                } else if (hasSeparateSdkColumn && colSdkQty > 0) {
+                  existing.quantities[sdkCode] = colSdkQty;
+                }
+              }
+            }
+          } else {
+            const cQty = parsePlainCellInt(colCText);
+            if (cCode && cQty > 0) existing.quantities[cCode] = cQty;
+            if (sdkCode && colSdkQty > 0) existing.quantities[sdkCode] = colSdkQty;
+          }
+        } else if (hasSeparateSdkColumn && sdkCode && colSdkQty > 0) {
+          existing.quantities[sdkCode] = colSdkQty;
+        }
+
+        const rawOtherQtys = Array.isArray(rowObj.otherQuantities)
+          ? rowObj.otherQuantities
+          : [];
+        for (const qItem of rawOtherQtys) {
           if (!qItem || typeof qItem !== 'object') continue;
           const qObj = qItem as Record<string, unknown>;
           const rawCode = sanitizeText(qObj.code, 20).toUpperCase();
+          if (standardSlotCodes.has(rawCode)) continue;
           const canonicalCode = codeMap.get(rawCode);
           if (!canonicalCode) continue;
           const qtyNum = Math.round(Number(qObj.qty));
@@ -553,38 +680,6 @@ async function startServer(): Promise<void> {
           const clampedQty = Math.min(9999, qtyNum);
           existing.quantities[canonicalCode] =
             (existing.quantities[canonicalCode] || 0) + clampedQty;
-        }
-
-        const columnCText = sanitizeText(rowObj.columnCText, 40);
-        if (columnCText && (cCode || sdkCode)) {
-          const hasExplicitKeyword = /(?:\b|\d)(?:cup|sdk|sendok)\b/i.test(columnCText);
-          if (!hasSeparateSdkColumn || hasExplicitKeyword) {
-            const parsedColC = parseColumnCText(columnCText);
-            if (parsedColC) {
-              if (cCode) {
-                if (parsedColC.c > 0) {
-                  existing.quantities[cCode] = parsedColC.c;
-                } else {
-                  delete existing.quantities[cCode];
-                }
-              }
-              if (sdkCode) {
-                if (parsedColC.sdk > 0) {
-                  existing.quantities[sdkCode] = parsedColC.sdk;
-                } else {
-                  delete existing.quantities[sdkCode];
-                }
-              }
-            }
-          }
-        } else if (
-          !hasSeparateSdkColumn &&
-          cCode &&
-          sdkCode &&
-          (existing.quantities[cCode] || 0) > 0 &&
-          !(existing.quantities[sdkCode] || 0)
-        ) {
-          existing.quantities[sdkCode] = existing.quantities[cCode];
         }
 
         if (Object.keys(existing.quantities).length > 0 || existing.bayar > 0) {

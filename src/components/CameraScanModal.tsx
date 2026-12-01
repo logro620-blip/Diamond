@@ -60,8 +60,8 @@ function getCompressionPreset(mode: ScanSpeedMode): {
   quality: number;
 } {
   return mode === 'fast'
-    ? { maxDimension: 1280, quality: 0.78 }
-    : { maxDimension: 1600, quality: 0.86 };
+    ? { maxDimension: 1600, quality: 0.84 }
+    : { maxDimension: 2048, quality: 0.9 };
 }
 
 function compressImageElementToJpeg(
