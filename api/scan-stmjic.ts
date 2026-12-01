@@ -174,12 +174,12 @@ function parseColumnCText(raw: string): { c: number; sdk: number } | null {
   const text = raw.trim().toLowerCase();
   if (!text || text === '-' || text === '0') return null;
 
-  const hasCup = /(?:\b|\d)cup\b/.test(text);
+  const hasCup = /(?:\b|\d)(?:cup|cap)\b/.test(text);
   const hasSdk = /(?:\b|\d)(?:sdk|sendok)\b/.test(text);
 
   if (hasCup && hasSdk) {
     const cupMatch =
-      /(\d+)\s*cup\b/.exec(text) || /\bcup\s*(\d+)/.exec(text);
+      /(\d+)\s*(?:cup|cap)\b/.exec(text) || /\b(?:cup|cap)\s*(\d+)/.exec(text);
     const sdkMatch =
       /(\d+)\s*(?:sdk|sendok)\b/.exec(text) ||
       /(?:\b|\d)(?:sdk|sendok)\s*(\d+)/.exec(text);
@@ -375,33 +375,36 @@ export default async function handler(
         : 'Biarkan "otherQuantities" kosong [].';
 
     const prompt = [
-      'Baca foto buku catatan penjualan harian "DIAMOND" (atau tangkapan layar tabel aplikasi) dan salin isi SETIAP KOLOM secara presisi per baris (rowNo).',
+      'Baca foto buku kotak catatan penjualan harian "DIAMOND" (atau tangkapan layar tabel aplikasi) dan salin isi setiap baris sesuai garis kolom dari kiri ke kanan.',
       `Daftar kode item: ${codeLegend}.`,
       `Rentang nomor valid: 1-${maxRowNo}. Daftar nama: ${memberLegend}.`,
       '',
-      'STRUKTUR & PATOKAN GARIS KOLOM (SANGAT PENTING AGAR TIDAK BERGESER):',
-      '- Pada buku catatan bergaris: paling kiri adalah kolom "No" (1, 2, 3, dst). Tepat di sebelah kanan garis vertikal kolom "No" terdapat 6 kotak kolom sempit berurutan: colS (kotak ke-1) | colT (kotak ke-2) | colM (kotak ke-3) | colJ (kotak ke-4) | colI (kotak ke-5) | colC (kotak ke-6).',
-      '- Tepat di sebelah kanan kotak ke-6 (colC) terdapat 3 KOLOM LEBAR berisi nominal uang ribuan (Kolom 1 = Sisa, Kolom 2 = Total, Kolom 3 paling kanan = BAYAR).',
-      '- JANGAN MENGGESER KE KIRI: Banyak baris kolom S (kotak ke-1) KOSONG dan tulisan baru dimulai di kotak ke-2 (T) atau ke-3 (M) atau ke-5 (I). Periksa kelurusan garis vertikal ke header "S T M J I C" dan baris-baris lain yang ada S=1! Jika kotak ke-1 (S) kosong, wajib isi colS="" (JANGAN isi angka dari T ke S).',
-      '- JANGAN MENGGESER KE KANAN KE C: Jika kotak ke-6 (colC, tepat di sebelah kiri kolom uang Sisa) kosong, wajib isi colC="". DILARANG menyalin angka terakhir dari kolom J atau I ke dalam colC.',
+      'URUTAN KOLOM PADA BUKU KOTAK (DARI KIRI KE KANAN, TOTAL 10 KOLOM):',
+      '- Kolom 1: Nomor urut (rowNo = 1, 2, 3, dst).',
+      '- Kolom 2: colS (S) — kotak pertama tepat di kanan garis nomor urut.',
+      '- Kolom 3: colT (T) — kotak ke-3.',
+      '- Kolom 4: colM (M) — kotak ke-4.',
+      '- Kolom 5: colJ (J) — kotak ke-5.',
+      '- Kolom 6: colI (I) — kotak ke-6.',
+      '- Kolom 7: colC (C) — kotak sempit ke-7 tepat di sebelah KIRI garis batas kolom uang pertama (Sisa).',
+      '- Kolom 8: Sisa (kolom uang nominal ke-1 di kanan C — JANGAN masukkan ke bayar).',
+      '- Kolom 9: Total (kolom uang nominal ke-2 — JANGAN masukkan ke bayar).',
+      '- Kolom 10: bayar (Bayar — kolom uang nominal ke-3 PALING KANAN, atau kolom "Bayar" di aplikasi).',
       '',
-      'CIRI TULISAN TANGAN REFERENSI:',
-      '- Angka "1" sering berupa garis miring tipis (/ atau |).',
-      '- Angka "2" sering ditulis cepat meliuk seperti huruf z atau angka 2 miring; bedakan dari "3" (punya dua lengkungan kanan jelas) dan "4" (garis menyudut/terbuka atasnya).',
-      '- Di kolom C (kotak ke-6): tulisan huruf sambung kecil "cup" (atau "1 cup" / "2 cup") berarti Cup saja (bukan angka "1"); tulis colC="cup" (atau "1 cup"). Jika tertulis angka polos "1" atau "2" tanpa kata cup/sdk, tulis "1" atau "2". Jika tertulis "sdk", tulis "sdk".',
-      '- Contoh referensi pembacaan baris yang benar pada buku tulis kotak:',
-      '  * Baris 2 (kotak S kosong, T=2, M=1, J=3, I=1, C kosong, uang ke-3=21.000) -> colS="", colT="2", colM="1", colJ="3", colI="1", colC="", bayar=21000.',
-      '  * Baris 4 (kotak S kosong, T=4, M=1, J=1, I kosong, C=1, uang ke-3=40.000) -> colS="", colT="4", colM="1", colJ="1", colI="", colC="1", bayar=40000.',
-      '  * Baris 15 (S kosong, T kosong, M=1, J=1, I=1, C=1, uang ke-3 kosong) -> colS="", colT="", colM="1", colJ="1", colI="1", colC="1", bayar=0.',
-      '  * Baris 17 (S,T,M,J kosong, I=2, C kosong, uang ke-3=100.000) -> colS="", colT="", colM="", colJ="", colI="2", colC="", bayar=100000.',
-      '  * Baris 19 (S=1, T=2, M=2, J=3, I=1, C tulisan tangan "cup", uang ke-3=172.000) -> colS="1", colT="2", colM="2", colJ="3", colI="1", colC="cup", bayar=172000.',
-      '',
-      'ATURAN LAINNYA:',
-      '1. Jika gambar kosong, gelap, atau tidak memuat tabel angka STMJIC/Bayar, wajib set hasReadableTable=false dan rows=[]. Dilarang mengarang data.',
-      '2. Jika di bawah tabel terlihat baris jumlah per kolom (mis. 12 | 44 | 28 | 36 | 10 | 4), baca dulu sebagai columnTotalsCheck lalu pastikan penempatan setiap angka pada colS..colC konsisten dengan kelurusan kolomnya.',
-      '3. Kolom SDK: jika di header foto hanya ada S T M J I C (tidak ada kolom SDK terpisah), set hasSeparateSdkColumn=false dan colSdk="". Jika foto dari layar aplikasi yang memiliki kolom SDK terpisah, set hasSeparateSdkColumn=true dan isi colSdk sesuai sel SDK.',
-      '4. Kolom Bayar: ambil HANYA nominal dari kolom ke-3 di sebelah kanan STMJIC (atau kolom "Bayar" di foto aplikasi) sebagai angka Rupiah penuh (mis. "21.000"->21000, "265-000"->265000, "40.00"->40000, "172.000"->172000). Jika kolom ke-3 kosong, isi bayar=0. Jangan mengambil kolom ke-1 (Sisa) atau ke-2 (Total).',
-      `5. ${extraCodeRule}`,
+      'ATURAN KETAT PENEMPATAN KOLOM (ANTI GESER):',
+      '1. CEK DARI KIRI (S vs T): Banyak baris Kolom 2 (S) kosong dan angka baru mulai di Kolom 3 (T) atau Kolom 4 (M). Jangan geser angka dari T ke S! Jika kotak di bawah S kosong, wajib isi colS="".',
+      '2. CEK DARI KANAN (I vs C): Selalu lihat garis vertikal batas antara Kolom 7 (C) dan Kolom 8 (Sisa).',
+      '   - Jika kotak ke-7 persis di kiri garis batas Sisa KOSONG (ada celah 1 kotak kosong sebelum angka Sisa), maka angka di sebelah kirinya berada di colI (Kolom 6) dan colC wajib ""! Jangan pernah menggeser angka di Kolom I ke Kolom C.',
+      '   - Jika deretan angka mengisi berturut-turut sampai menempel ke garis Sisa (mis. 4 kotak M, J, I, C terisi berurutan), pastikan angka terakhir di kotak ke-7 ikut terbaca ke colC walau tipis.',
+      '3. ATURAN KHUSUS KOLOM C (colC):',
+      '   - Jika di Kolom 7 (C) HANYA tertulis angka polos (mis. "1" atau "2") tanpa tulisan huruf di sampingnya, salin angkanya persis ("1" atau "2") -> otomatis mengisi C dan SDK.',
+      '   - Jika di Kolom 7 (C) tertulis kata "cup" atau "cap" (baik berdiri sendiri maupun bersama angka seperti "1 cup", "1 cap", atau coretan huruf sambung di sebelah angka yang sedikit menyentuh/melewati garis kanan), WAJIB tulis kata "cup" atau "cap" (mis. "cup", "cap", "1 cup", "1 cap") dan JANGAN membuang hurufnya -> hanya mengisi kolom C/Cup saja, SDK=0.',
+      '   - Jika di Kolom 7 (C) tertulis kata "sdk" (mis. "sdk", "1 sdk", "2 sdk"), tulis "sdk" (atau angkanya + " sdk") -> hanya mengisi kolom SDK saja, C=0.',
+      '   - Jika foto berasal dari layar aplikasi yang sudah memiliki kolom SDK terpisah dari C, set hasSeparateSdkColumn=true dan isi colSdk sesuai sel SDK.',
+      '4. TULISAN TANGAN: angka "1" sering berupa garis miring tipis (/ atau |); angka "2" sering mirip z/2 miring; bedakan "3" dan "4"; jika di bagian bawah tabel tertulis baris jumlah per kolom (S..C), gunakan untuk mengecek ulang agar tidak ada angka di S..C yang terlewat atau tertukar kolom.',
+      '5. KOLOM BAYAR (Kolom 10): ambil HANYA angka dari kolom uang ke-3 paling kanan (setelah kolom Sisa dan Total) sebagai Rupiah penuh (mis. "21.000"->21000, "265-000"->265000, "40.00"->40000). Jika kolom ke-3 paling kanan kosong, isi bayar=0 (jangan ambil dari kolom Total atau Sisa!).',
+      '6. ANTI-KARANG: Jika gambar kosong, polos, gelap, atau tidak memuat tabel angka, set hasReadableTable=false dan rows=[].',
+      `7. ${extraCodeRule}`,
     ].join('\n');
 
     const ai = getGeminiClient(apiKey);
@@ -421,12 +424,7 @@ export default async function handler(
         hasSeparateSdkColumn: {
           type: Type.BOOLEAN,
           description:
-            'true jika di foto terlihat kolom SDK yang terpisah dari kolom C, false jika hanya ada kolom C (mis. header hanya S T M J I C).',
-        },
-        columnTotalsCheck: {
-          type: Type.STRING,
-          description:
-            'Jika baris total per kolom terlihat di bagian bawah tabel (mis. "S=12, T=44, M=28, J=36, I=10, C=4"), tulis ringkas; jika tidak ada, tulis "".',
+            'true jika di foto terlihat kolom SDK yang terpisah dari kolom C, false jika hanya ada kolom C (mis. buku kotak S T M J I C).',
         },
         rows: {
           type: Type.ARRAY,
@@ -437,7 +435,7 @@ export default async function handler(
             properties: {
               rowNo: {
                 type: Type.INTEGER,
-                description: 'Nomor urut baris (No.) pada tabel.',
+                description: 'Kolom 1: Nomor urut baris (No.) pada tabel.',
               },
               matchedName: {
                 type: Type.STRING,
@@ -445,38 +443,38 @@ export default async function handler(
               },
               colS: {
                 type: Type.STRING,
-                description: 'Isi sel kolom S (kotak ke-1 setelah No.), "" jika kosong.',
+                description: 'Kolom 2: Isi sel S, "" jika kosong.',
               },
               colT: {
                 type: Type.STRING,
-                description: 'Isi sel kolom T (kotak ke-2), "" jika kosong.',
+                description: 'Kolom 3: Isi sel T, "" jika kosong.',
               },
               colM: {
                 type: Type.STRING,
-                description: 'Isi sel kolom M (kotak ke-3), "" jika kosong.',
+                description: 'Kolom 4: Isi sel M, "" jika kosong.',
               },
               colJ: {
                 type: Type.STRING,
-                description: 'Isi sel kolom J (kotak ke-4), "" jika kosong.',
+                description: 'Kolom 5: Isi sel J, "" jika kosong.',
               },
               colI: {
                 type: Type.STRING,
-                description: 'Isi sel kolom I (kotak ke-5), "" jika kosong.',
+                description: 'Kolom 6: Isi sel I, "" jika kosong.',
               },
               colC: {
                 type: Type.STRING,
                 description:
-                  'Isi sel kolom C (kotak ke-6 tepat di kiri kolom uang Sisa, mis. "1", "cup", "1 cup", "sdk", atau "" jika kosong).',
+                  'Kolom 7: Isi sel C tepat di kiri kolom uang Sisa (mis. "1", "cup", "cap", "1 cup", "sdk", atau "" jika kosong).',
               },
               colSdk: {
                 type: Type.STRING,
                 description:
-                  'Isi sel kolom SDK jika ada kolom SDK terpisah di tabel foto, atau "" jika tidak ada/kosong.',
+                  'Khusus tabel aplikasi yang punya kolom SDK terpisah; untuk buku kotak S T M J I C isi "".',
               },
               bayar: {
                 type: Type.INTEGER,
                 description:
-                  'Nominal Rupiah penuh dari kolom ke-3 sebelah kanan STMJIC (atau kolom Bayar di aplikasi), mis. 21000 untuk "21.000", atau 0 jika kosong.',
+                  'Kolom 10: Nominal Rupiah penuh dari kolom uang ke-3 paling kanan sebelah STMJIC (atau kolom Bayar di aplikasi), atau 0 jika kosong.',
               },
               otherQuantities: {
                 type: Type.ARRAY,
@@ -696,7 +694,7 @@ export default async function handler(
       const colSdkQty = parsePlainCellInt(colSdkText);
 
       if (colCText && (cCode || sdkCode)) {
-        const hasExplicitKeyword = /(?:\b|\d)(?:cup|sdk|sendok)\b/i.test(colCText);
+        const hasExplicitKeyword = /(?:\b|\d)(?:cup|cap|sdk|sendok)\b/i.test(colCText);
         if (!hasSeparateSdkColumn || hasExplicitKeyword) {
           const parsedColC = parseColumnCText(colCText);
           if (parsedColC) {
