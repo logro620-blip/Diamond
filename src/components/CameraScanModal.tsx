@@ -45,6 +45,7 @@ interface CameraScanModalProps {
   itemConfigs: ItemCodeConfig[];
   members: MemberProfile[];
   sheetRows: LedgerRow[];
+  cloudSyncNotice?: string | null;
   onApply: (
     entries: Array<{
       rowNo: number;
@@ -170,6 +171,7 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
   itemConfigs,
   members,
   sheetRows,
+  cloudSyncNotice,
   onApply,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -261,8 +263,13 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
     const set = new Set<number>();
     for (const r of sheetRows) set.add(r.rowNo);
     for (const m of members) set.add(m.rowNo);
+    for (const d of draftRows) {
+      if (Number.isFinite(d.rowNo) && d.rowNo >= 1) {
+        set.add(Math.round(d.rowNo));
+      }
+    }
     return Array.from(set).sort((a, b) => a - b);
-  }, [sheetRows, members]);
+  }, [sheetRows, members, draftRows]);
 
   if (!isOpen) return null;
 
@@ -1006,6 +1013,12 @@ export const CameraScanModal: React.FC<CameraScanModalProps> = ({
         </div>
 
         {/* Footer */}
+        {cloudSyncNotice && (
+          <div className="px-5 py-2 bg-amber-50 border-t border-amber-200 text-xs text-amber-900 flex items-center gap-2 shrink-0">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{cloudSyncNotice}</span>
+          </div>
+        )}
         <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2.5 shrink-0">
           <button
             type="button"

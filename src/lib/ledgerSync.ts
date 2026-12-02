@@ -152,20 +152,26 @@ export function sanitizeSheetPayload(
   isNew: boolean
 ) {
   const id = sanitizeId(sheet.id, `sheet-${Date.now()}`);
+  const rawPage = Number(sheet.pageNumber);
+  const safePage = Number.isFinite(rawPage) ? Math.round(rawPage) : 1;
+  const rawEsCream = Number(sheet.esCreamStock ?? DEFAULT_ES_CREAM_STOCK);
+  const safeEsCream = Number.isFinite(rawEsCream)
+    ? Math.round(rawEsCream)
+    : DEFAULT_ES_CREAM_STOCK;
+  const rawRev = Number(rev);
+  const safeRev = Number.isFinite(rawRev) ? Math.max(1, Math.round(rawRev)) : 1;
+
   const payload: Record<string, unknown> = {
     id,
     ledgerId: LEDGER_DOC_ID,
     date: sanitizeDateStr(sheet.date),
-    pageNumber: Math.max(1, Math.min(100000, Math.round(Number(sheet.pageNumber) || 1))),
-    esCreamStock: Math.max(
-      0,
-      Math.min(1000000, Math.round(Number(sheet.esCreamStock ?? DEFAULT_ES_CREAM_STOCK)))
-    ),
+    pageNumber: Math.max(1, Math.min(100000, safePage)),
+    esCreamStock: Math.max(0, Math.min(1000000, safeEsCream)),
     rows: sanitizeRows(sheet.rows ?? []),
     serviceNote: String(sheet.serviceNote ?? '').slice(0, 2000),
     belanjaNote: String(sheet.belanjaNote ?? '').slice(0, 2000),
     pageNote: String(sheet.pageNote ?? '').slice(0, 2000),
-    rev: Math.max(1, Math.round(rev)),
+    rev: safeRev,
     updatedAt: serverTimestamp(),
     updatedBy: uid,
   };
@@ -558,6 +564,28 @@ export async function migrateLedgerToCloud(
   }
 }
 
+function deduplicateSheetIndex(entries: SheetIndexEntry[]): SheetIndexEntry[] {
+  const seen = new Set<string>();
+  const clean: SheetIndexEntry[] = [];
+  for (const entry of entries) {
+    const id = sanitizeId(entry.id, '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const rawPage = Number(entry.pageNumber);
+    const rawRev = Number(entry.rev);
+    clean.push({
+      id,
+      date: sanitizeDateStr(entry.date),
+      pageNumber: Number.isFinite(rawPage)
+        ? Math.max(1, Math.min(100000, Math.round(rawPage)))
+        : 1,
+      rev: Number.isFinite(rawRev) ? Math.max(1, Math.round(rawRev)) : 1,
+    });
+    if (clean.length >= 1500) break;
+  }
+  return clean;
+}
+
 export async function saveConfigToCloud(
   params: {
     itemConfigs: ItemCodeConfig[];
@@ -569,13 +597,14 @@ export async function saveConfigToCloud(
   uid: string
 ): Promise<void> {
   const path = `ledgers/${LEDGER_DOC_ID}`;
+  const cleanIndex = deduplicateSheetIndex(params.sheetIndex);
   try {
     await updateDoc(doc(db, 'ledgers', LEDGER_DOC_ID), {
       itemConfigs: sanitizeItemConfigs(params.itemConfigs),
       members: sanitizeMembers(params.members),
       qrisConfig: sanitizeQrisConfig(params.qrisConfig),
-      activeSheetId: sanitizeId(params.activeSheetId, params.sheetIndex[0]?.id ?? 'sheet-initial'),
-      sheetIndex: params.sheetIndex.slice(0, 1500),
+      activeSheetId: sanitizeId(params.activeSheetId, cleanIndex[0]?.id ?? 'sheet-initial'),
+      sheetIndex: cleanIndex,
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
@@ -592,24 +621,41 @@ export async function saveSheetToCloud(
 ): Promise<SheetIndexEntry[]> {
   const safeId = sanitizeId(sheet.id, `sheet-${Date.now()}`);
   const sheetPath = `ledgers/${LEDGER_DOC_ID}/sheets/${safeId}`;
+  const sheetRef = doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', safeId);
+  const ledgerRef = doc(db, 'ledgers', LEDGER_DOC_ID);
+
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(sheetRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, sheetPath);
+  }
+
+  const isNew = !existingSnap.exists();
   const existingEntry = currentIndex.find((e) => e.id === safeId);
-  const nextRev = (existingEntry?.rev ?? 0) + 1;
-  const isNew = !existingEntry;
+  const existingDataRev = existingSnap.exists()
+    ? Math.max(0, Math.round(Number(existingSnap.data()?.rev) || 0))
+    : 0;
+  const nextRev = Math.max(existingEntry?.rev ?? 0, existingDataRev) + 1;
+
+  const rawPage = Number(sheet.pageNumber);
+  const safePage = Number.isFinite(rawPage)
+    ? Math.max(1, Math.min(100000, Math.round(rawPage)))
+    : 1;
 
   const updatedEntry: SheetIndexEntry = {
     id: safeId,
     date: sanitizeDateStr(sheet.date),
-    pageNumber: Math.max(1, Math.min(100000, Math.round(Number(sheet.pageNumber) || 1))),
+    pageNumber: safePage,
     rev: nextRev,
   };
 
-  const nextIndex = isNew
-    ? [updatedEntry, ...currentIndex].slice(0, 1500)
-    : currentIndex.map((e) => (e.id === safeId ? updatedEntry : e));
+  const baseIndex = deduplicateSheetIndex(currentIndex);
+  const nextIndex = baseIndex.some((e) => e.id === safeId)
+    ? baseIndex.map((e) => (e.id === safeId ? updatedEntry : e))
+    : [updatedEntry, ...baseIndex].slice(0, 1500);
 
   const batch = writeBatch(db);
-  const sheetRef = doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', safeId);
-  const ledgerRef = doc(db, 'ledgers', LEDGER_DOC_ID);
 
   if (isNew) {
     batch.set(sheetRef, sanitizeSheetPayload({ ...sheet, id: safeId }, uid, nextRev, true));

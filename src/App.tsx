@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BookOpen,
   BookText,
+  CalendarPlus,
   Camera,
   Check,
   CheckCircle2,
@@ -99,6 +100,7 @@ import { CameraScanModal } from './components/CameraScanModal';
 
 const STORAGE_KEY = 'buku-harian-ledger-v1';
 const CLOUD_CACHE_KEY = 'buku-harian-cloud-cache-v1';
+const PENDING_LOCAL_EDITS_KEY = 'buku-harian-pending-local-v1';
 const LOCAL_BACKUP_KEY = 'buku-harian-ledger-local-backup-v1';
 const PRICE_MIGRATION_KEY = 'buku-harian-mig-s192-c9';
 const LABEL_MIGRATION_KEY = 'buku-harian-mig-labels-v1';
@@ -109,6 +111,79 @@ const ADMIN_SESSION_KEY = 'buku-harian-admin-v1';
 const ADMIN_ACCESS_CODE = 'mahfudin';
 const ISOLATED_ADMIN_ACCESS_CODE = 'diamondfair';
 const BOOTSTRAPPED_ADMIN_EMAIL = 'logro620@gmail.com';
+
+interface PendingLocalEditsStore {
+  sheets: Record<string, LedgerSheet>;
+  dirtySheetIds: string[];
+  dirtyConfig: boolean;
+  activeSheetId?: string;
+  itemConfigs?: ItemCodeConfig[];
+  members?: MemberProfile[];
+  qrisConfig?: QrisConfig;
+  cashbooks?: Record<string, CashbookMonth>;
+  dirtyCashbookMonths: string[];
+}
+
+function loadPendingLocalEdits(): PendingLocalEditsStore | null {
+  if (IS_ISOLATED_STORE || typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(PENDING_LOCAL_EDITS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingLocalEditsStore>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const dirtySheetIds = Array.isArray(parsed.dirtySheetIds)
+      ? parsed.dirtySheetIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [];
+    const dirtyCashbookMonths = Array.isArray(parsed.dirtyCashbookMonths)
+      ? parsed.dirtyCashbookMonths.filter((m): m is string => typeof m === 'string' && m.length > 0)
+      : [];
+    const dirtyConfig = Boolean(parsed.dirtyConfig);
+    if (dirtySheetIds.length === 0 && dirtyCashbookMonths.length === 0 && !dirtyConfig) {
+      return null;
+    }
+    return {
+      sheets: parsed.sheets && typeof parsed.sheets === 'object' ? parsed.sheets : {},
+      dirtySheetIds,
+      dirtyConfig,
+      activeSheetId: typeof parsed.activeSheetId === 'string' ? parsed.activeSheetId : undefined,
+      itemConfigs: Array.isArray(parsed.itemConfigs) ? parsed.itemConfigs : undefined,
+      members: Array.isArray(parsed.members) ? parsed.members : undefined,
+      qrisConfig: parsed.qrisConfig,
+      cashbooks: parsed.cashbooks && typeof parsed.cashbooks === 'object' ? parsed.cashbooks : undefined,
+      dirtyCashbookMonths,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePendingLocalEdits(store: PendingLocalEditsStore): void {
+  if (IS_ISOLATED_STORE || typeof window === 'undefined') return;
+  try {
+    if (
+      store.dirtySheetIds.length === 0 &&
+      store.dirtyCashbookMonths.length === 0 &&
+      !store.dirtyConfig
+    ) {
+      localStorage.removeItem(PENDING_LOCAL_EDITS_KEY);
+      return;
+    }
+    localStorage.setItem(PENDING_LOCAL_EDITS_KEY, JSON.stringify(store));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getNextDateStr(dateStr: string): string {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? new Date(`${dateStr}T00:00:00`)
+    : new Date();
+  base.setDate(base.getDate() + 1);
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, '0');
+  const d = String(base.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 function sanitizeStoreSlug(raw: string): string {
   return raw
@@ -308,10 +383,16 @@ function computeDailyRollover(
   const needsMonthlyReset = isFirstOfMonth && lastMonthlyReset !== currentMonthKey;
   const existingTodaySheet = currentState.sheets.find((s) => s.date === today);
 
+  const activeSheetObj = currentState.sheets.find(
+    (s) => s.id === currentState.activeSheetId
+  );
+  const viewingTodayOrFuture = Boolean(activeSheetObj && activeSheetObj.date >= today);
+
   if (
-    lastRollover === today &&
-    (existingTodaySheet || deletedToday) &&
-    !needsMonthlyReset
+    (lastRollover === today &&
+      (existingTodaySheet || deletedToday) &&
+      !needsMonthlyReset) ||
+    viewingTodayOrFuture
   ) {
     return {
       nextState: currentState,
@@ -415,14 +496,14 @@ function loadInitialState(): LedgerState {
     return createEmptyLedgerState(storeName);
   }
 
+  let baseState: LedgerState = INITIAL_LEDGER_STATE;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) {
-        localStorage.setItem(PRICE_MIGRATION_KEY, '1');
-        localStorage.setItem(LABEL_MIGRATION_KEY, '1');
-        localStorage.setItem(SDK_MIGRATION_KEY, '1');
-        return INITIAL_LEDGER_STATE;
-      }
+    if (!raw) {
+      localStorage.setItem(PRICE_MIGRATION_KEY, '1');
+      localStorage.setItem(LABEL_MIGRATION_KEY, '1');
+      localStorage.setItem(SDK_MIGRATION_KEY, '1');
+    } else {
       const parsed = JSON.parse(raw) as LedgerState;
       if (
         parsed &&
@@ -477,13 +558,56 @@ function loadInitialState(): LedgerState {
           }
           localStorage.setItem(SDK_MIGRATION_KEY, '1');
         }
-        return hydrated;
+        baseState = hydrated;
       }
-    } catch {
-      // Fallback to initial sample ledger
     }
-    return INITIAL_LEDGER_STATE;
+  } catch {
+    baseState = INITIAL_LEDGER_STATE;
   }
+
+  // Re-apply any unsynced local edits saved while offline or before Cloud login
+  const pending = loadPendingLocalEdits();
+  if (pending) {
+    const sheetMap = new Map<string, LedgerSheet>(
+      baseState.sheets.map((s) => [s.id, s])
+    );
+    for (const id of pending.dirtySheetIds) {
+      const pendingSheet = pending.sheets[id];
+      if (pendingSheet) {
+        sheetMap.set(id, pendingSheet);
+      }
+    }
+    const mergedSheets = Array.from(sheetMap.values()).sort((a, b) => {
+      if (b.date !== a.date) return b.date.localeCompare(a.date);
+      return b.pageNumber - a.pageNumber;
+    });
+    baseState = {
+      itemConfigs:
+        pending.dirtyConfig && pending.itemConfigs?.length
+          ? pending.itemConfigs
+          : baseState.itemConfigs,
+      members:
+        pending.dirtyConfig && pending.members?.length
+          ? pending.members
+          : baseState.members,
+      qrisConfig:
+        pending.dirtyConfig && pending.qrisConfig
+          ? pending.qrisConfig
+          : baseState.qrisConfig,
+      sheets: mergedSheets,
+      activeSheetId:
+        pending.activeSheetId && mergedSheets.some((s) => s.id === pending.activeSheetId)
+          ? pending.activeSheetId
+          : baseState.activeSheetId,
+      cashbooks: {
+        ...(baseState.cashbooks ?? {}),
+        ...(pending.cashbooks ?? {}),
+      },
+    };
+  }
+
+  return baseState;
+}
 
 export default function App() {
   const [state, setState] = useState<LedgerState>(loadInitialState);
@@ -541,6 +665,26 @@ export default function App() {
     return active?.date.slice(0, 7) ?? getLocalTodayDate().slice(0, 7);
   });
 
+  const [actionNotice, setActionNotice] = useState<{
+    type: 'success' | 'warning';
+    text: string;
+  } | null>(null);
+  const actionNoticeTimerRef = useRef<number | null>(null);
+
+  const showActionNotice = useCallback(
+    (text: string, type: 'success' | 'warning' = 'success') => {
+      setActionNotice({ type, text });
+      if (actionNoticeTimerRef.current !== null) {
+        window.clearTimeout(actionNoticeTimerRef.current);
+      }
+      actionNoticeTimerRef.current = window.setTimeout(() => {
+        actionNoticeTimerRef.current = null;
+        setActionNotice(null);
+      }, 5500);
+    },
+    []
+  );
+
   const stateRef = useRef<LedgerState>(state);
   stateRef.current = state;
   const syncStatusRef = useRef<CloudSyncStatus>(syncStatus);
@@ -550,6 +694,10 @@ export default function App() {
   const dirtySheetIdsRef = useRef<Set<string>>(new Set());
   const dirtyCashbookMonthsRef = useRef<Set<string>>(new Set());
   const dirtyConfigRef = useRef<boolean>(false);
+  const sheetMutationSeqRef = useRef<Map<string, number>>(new Map());
+  const cashbookMutationSeqRef = useRef<Map<string, number>>(new Map());
+  const configMutationSeqRef = useRef<number>(0);
+  const pendingBootHydratedRef = useRef<boolean>(false);
   const flushTimerRef = useRef<number | null>(null);
   const pendingImmediateFlushRef = useRef<boolean>(false);
   const isFlushingRef = useRef<boolean>(false);
@@ -557,6 +705,70 @@ export default function App() {
   const configSnapshotSeqRef = useRef<number>(0);
   const initialCloudMigrationAttemptedRef = useRef<boolean>(false);
   const lastRemoteActiveSheetIdRef = useRef<string | null>(null);
+
+  if (!IS_ISOLATED_STORE && !pendingBootHydratedRef.current) {
+    pendingBootHydratedRef.current = true;
+    const bootPending = loadPendingLocalEdits();
+    if (bootPending) {
+      for (const id of bootPending.dirtySheetIds) {
+        dirtySheetIdsRef.current.add(id);
+        sheetMutationSeqRef.current.set(id, 1);
+      }
+      for (const mk of bootPending.dirtyCashbookMonths) {
+        dirtyCashbookMonthsRef.current.add(mk);
+        cashbookMutationSeqRef.current.set(mk, 1);
+      }
+      if (bootPending.dirtyConfig) {
+        dirtyConfigRef.current = true;
+        configMutationSeqRef.current = 1;
+      }
+    }
+  }
+
+  const persistPendingLocalEdits = useCallback(() => {
+    if (IS_ISOLATED_STORE) return;
+    const current = stateRef.current;
+    const dirtySheetIds = Array.from(dirtySheetIdsRef.current);
+    const dirtyCashbookMonths = Array.from(dirtyCashbookMonthsRef.current);
+    const dirtyConfig = dirtyConfigRef.current;
+
+    if (
+      dirtySheetIds.length === 0 &&
+      dirtyCashbookMonths.length === 0 &&
+      !dirtyConfig
+    ) {
+      savePendingLocalEdits({
+        sheets: {},
+        dirtySheetIds: [],
+        dirtyConfig: false,
+        dirtyCashbookMonths: [],
+      });
+      return;
+    }
+
+    const sheetsRecord: Record<string, LedgerSheet> = {};
+    for (const id of dirtySheetIds) {
+      const s = current.sheets.find((item) => item.id === id);
+      if (s) sheetsRecord[id] = s;
+    }
+    const cashbooksRecord: Record<string, CashbookMonth> = {};
+    for (const mk of dirtyCashbookMonths) {
+      const cb = current.cashbooks?.[mk];
+      if (cb) cashbooksRecord[mk] = cb;
+    }
+
+    savePendingLocalEdits({
+      sheets: sheetsRecord,
+      dirtySheetIds: Object.keys(sheetsRecord),
+      dirtyConfig,
+      activeSheetId: dirtyConfig ? current.activeSheetId : undefined,
+      itemConfigs: dirtyConfig ? current.itemConfigs : undefined,
+      members: dirtyConfig ? current.members : undefined,
+      qrisConfig: dirtyConfig ? current.qrisConfig : undefined,
+      cashbooks: cashbooksRecord,
+      dirtyCashbookMonths: Object.keys(cashbooksRecord),
+    });
+  }, []);
 
   const isEmailVerified = useMemo(() => {
     void authTick;
@@ -631,10 +843,10 @@ export default function App() {
     setSyncError(null);
 
     try {
-      const currentState = stateRef.current;
+      const initialSnapshot = stateRef.current;
       let latestIndex: SheetIndexEntry[] =
         remoteConfigRef.current?.sheetIndex ??
-        currentState.sheets.map((s) => ({
+        initialSnapshot.sheets.map((s) => ({
           id: s.id,
           date: s.date,
           pageNumber: s.pageNumber,
@@ -644,9 +856,16 @@ export default function App() {
       if (!remoteConfigRef.current) {
         const fetched = await fetchLedgerConfigOnce();
         if (!fetched) {
-          const res = await migrateLedgerToCloud(currentState, user.uid, null);
+          const latestBeforeMigrate = stateRef.current;
+          const capturedMigrateSheets = new Map<string, number>();
+          for (const s of latestBeforeMigrate.sheets) {
+            capturedMigrateSheets.set(s.id, sheetMutationSeqRef.current.get(s.id) ?? 0);
+          }
+          const capturedConfigSeq = configMutationSeqRef.current;
+
+          const res = await migrateLedgerToCloud(latestBeforeMigrate, user.uid, null);
           if (res.uploadedSheets > 0) {
-            for (const s of currentState.sheets) {
+            for (const s of latestBeforeMigrate.sheets) {
               syncedRevsRef.current.set(s.id, 1);
             }
             const refreshed = await fetchLedgerConfigOnce();
@@ -656,8 +875,15 @@ export default function App() {
               latestIndex = refreshed.sheetIndex;
             }
           }
-          dirtySheetIdsRef.current.clear();
-          dirtyConfigRef.current = false;
+          for (const [id, seq] of capturedMigrateSheets.entries()) {
+            if ((sheetMutationSeqRef.current.get(id) ?? 0) === seq) {
+              dirtySheetIdsRef.current.delete(id);
+            }
+          }
+          if (configMutationSeqRef.current === capturedConfigSeq) {
+            dirtyConfigRef.current = false;
+          }
+          persistPendingLocalEdits();
           setSyncStatus('synced');
           setLastSyncedAt(new Date().toISOString());
           return;
@@ -668,16 +894,22 @@ export default function App() {
       }
 
       for (const sheetId of dirtySheets) {
-        const sheet = currentState.sheets.find((s) => s.id === sheetId);
+        const capturedSeq = sheetMutationSeqRef.current.get(sheetId) ?? 0;
+        const latestState = stateRef.current;
+        const sheet = latestState.sheets.find((s) => s.id === sheetId);
         if (!sheet) {
-          dirtySheetIdsRef.current.delete(sheetId);
+          if ((sheetMutationSeqRef.current.get(sheetId) ?? 0) === capturedSeq) {
+            dirtySheetIdsRef.current.delete(sheetId);
+          }
           continue;
         }
+        const targetActiveId =
+          latestState.activeSheetId === sheet.id ? sheet.id : undefined;
         latestIndex = await saveSheetToCloud(
           sheet,
           user.uid,
           latestIndex,
-          currentState.activeSheetId === sheet.id ? sheet.id : undefined
+          targetActiveId
         );
         const entry = latestIndex.find((e) => e.id === sheet.id);
         if (entry) {
@@ -689,77 +921,114 @@ export default function App() {
             ...remoteConfigRef.current,
             sheetIndex: latestIndex,
             activeSheetId:
-              currentState.activeSheetId === sheet.id
-                ? sheet.id
-                : remoteConfigRef.current.activeSheetId,
+              targetActiveId ?? remoteConfigRef.current.activeSheetId,
           };
         }
-        dirtySheetIdsRef.current.delete(sheetId);
+        if ((sheetMutationSeqRef.current.get(sheetId) ?? 0) === capturedSeq) {
+          dirtySheetIdsRef.current.delete(sheetId);
+        }
       }
 
       if (configDirty) {
+        const capturedConfigSeq = configMutationSeqRef.current;
+        const latestState = stateRef.current;
         await saveConfigToCloud(
           {
-            itemConfigs: currentState.itemConfigs,
-            members: currentState.members,
-            qrisConfig: currentState.qrisConfig,
-            activeSheetId: currentState.activeSheetId,
+            itemConfigs: latestState.itemConfigs,
+            members: latestState.members,
+            qrisConfig: latestState.qrisConfig,
+            activeSheetId: latestState.activeSheetId,
             sheetIndex: latestIndex,
           },
           user.uid
         );
-        dirtyConfigRef.current = false;
+        if (configMutationSeqRef.current === capturedConfigSeq) {
+          dirtyConfigRef.current = false;
+        }
         configSnapshotSeqRef.current += 1;
         if (remoteConfigRef.current) {
           remoteConfigRef.current = {
             ...remoteConfigRef.current,
-            activeSheetId: currentState.activeSheetId,
+            activeSheetId: latestState.activeSheetId,
             sheetIndex: latestIndex,
           };
         }
       }
 
       for (const monthKey of dirtyCashbooks) {
-        const cashbook = currentState.cashbooks?.[monthKey];
+        const capturedCashSeq = cashbookMutationSeqRef.current.get(monthKey) ?? 0;
+        const cashbook = stateRef.current.cashbooks?.[monthKey];
         if (!cashbook) {
-          dirtyCashbookMonthsRef.current.delete(monthKey);
+          if ((cashbookMutationSeqRef.current.get(monthKey) ?? 0) === capturedCashSeq) {
+            dirtyCashbookMonthsRef.current.delete(monthKey);
+          }
           continue;
         }
         await saveCashbookToCloud(cashbook, user.uid);
-        dirtyCashbookMonthsRef.current.delete(monthKey);
+        if ((cashbookMutationSeqRef.current.get(monthKey) ?? 0) === capturedCashSeq) {
+          dirtyCashbookMonthsRef.current.delete(monthKey);
+        }
       }
 
+      persistPendingLocalEdits();
       setSyncStatus('synced');
       setLastSyncedAt(new Date().toISOString());
     } catch (err) {
+      persistPendingLocalEdits();
       setSyncStatus('error');
       setSyncError(formatFirestoreErrorMessage(err));
     } finally {
       isFlushingRef.current = false;
-      if (
+      const hasMoreWork =
         dirtySheetIdsRef.current.size > 0 ||
         dirtyCashbookMonthsRef.current.size > 0 ||
-        dirtyConfigRef.current
-      ) {
+        dirtyConfigRef.current;
+      if (hasMoreWork && canWriteCloudRef.current) {
+        const delayMs = pendingImmediateFlushRef.current ? 80 : 450;
+        pendingImmediateFlushRef.current = false;
+        if (flushTimerRef.current !== null) {
+          window.clearTimeout(flushTimerRef.current);
+        }
         flushTimerRef.current = window.setTimeout(() => {
+          flushTimerRef.current = null;
           void flushCloudWrites();
-        }, 600);
+        }, delayMs);
       }
     }
-  }, []);
+  }, [persistPendingLocalEdits]);
 
   const scheduleCloudSync = useCallback(
     (opts: { sheetId?: string; cashbookMonth?: string; config?: boolean; immediate?: boolean }) => {
-      if (IS_ISOLATED_STORE || !canWriteCloudRef.current) return;
+      if (IS_ISOLATED_STORE) return;
+
+      // Always track mutation & bump snapshot sequence so local scans / next-day sheets
+      // are never overwritten by in-flight Firestore fetches, even before Cloud login.
       if (opts.sheetId) {
         dirtySheetIdsRef.current.add(opts.sheetId);
+        sheetMutationSeqRef.current.set(
+          opts.sheetId,
+          (sheetMutationSeqRef.current.get(opts.sheetId) ?? 0) + 1
+        );
       }
       if (opts.cashbookMonth) {
         dirtyCashbookMonthsRef.current.add(opts.cashbookMonth);
+        cashbookMutationSeqRef.current.set(
+          opts.cashbookMonth,
+          (cashbookMutationSeqRef.current.get(opts.cashbookMonth) ?? 0) + 1
+        );
       }
       if (opts.config) {
         dirtyConfigRef.current = true;
+        configMutationSeqRef.current += 1;
       }
+      configSnapshotSeqRef.current += 1;
+
+      if (!canWriteCloudRef.current) {
+        // Persist pending edits locally after React commits state
+        pendingImmediateFlushRef.current = true;
+        return;
+      }
+
       if (flushTimerRef.current !== null) {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
@@ -785,18 +1054,37 @@ export default function App() {
     [flushCloudWrites]
   );
 
-  // Flush immediate cloud writes strictly after React commits updated state
+  // Persist pending edits & flush immediate cloud writes strictly after React commits updated state
   useEffect(() => {
     stateRef.current = state;
-    if (pendingImmediateFlushRef.current && canWriteCloudRef.current) {
-      pendingImmediateFlushRef.current = false;
-      if (flushTimerRef.current !== null) {
-        window.clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
+    persistPendingLocalEdits();
+    if (pendingImmediateFlushRef.current) {
+      if (canWriteCloudRef.current) {
+        if (!isFlushingRef.current) {
+          pendingImmediateFlushRef.current = false;
+          if (flushTimerRef.current !== null) {
+            window.clearTimeout(flushTimerRef.current);
+            flushTimerRef.current = null;
+          }
+          void flushCloudWrites();
+        }
+      } else {
+        pendingImmediateFlushRef.current = false;
       }
+    }
+  }, [state, flushCloudWrites, persistPendingLocalEdits]);
+
+  // Auto-flush any pending local scans / new-day sheets as soon as Cloud write permission becomes ready
+  useEffect(() => {
+    if (IS_ISOLATED_STORE || !canWriteCloud) return;
+    const hasPending =
+      dirtySheetIdsRef.current.size > 0 ||
+      dirtyCashbookMonthsRef.current.size > 0 ||
+      dirtyConfigRef.current;
+    if (hasPending) {
       void flushCloudWrites();
     }
-  }, [state, flushCloudWrites]);
+  }, [canWriteCloud, flushCloudWrites]);
 
   // Firebase Auth listener (disabled in isolated store mode)
   useEffect(() => {
@@ -817,9 +1105,6 @@ export default function App() {
         setRemoteConfig(null);
         setSyncStatus('offline');
         setSyncError(null);
-        dirtySheetIdsRef.current.clear();
-        dirtyCashbookMonthsRef.current.clear();
-        dirtyConfigRef.current = false;
       } else {
         setAccessResolved(false);
         setSyncStatus('connecting');
@@ -967,7 +1252,7 @@ export default function App() {
             }
           }
 
-          // Keep any dirty unsaved local sheets so user edits are never dropped
+          // Keep any dirty unsaved local sheets so user edits/scans/new-day sheets are never dropped
           for (const dirtyId of dirtySheetIdsRef.current) {
             const dirtyLocal = prev.sheets.find((s) => s.id === dirtyId);
             if (dirtyLocal) {
@@ -1248,6 +1533,8 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [flushCloudWrites]);
 
+  const remoteConfigId = remoteConfig?.id ?? null;
+
   // Automatically open a fresh blank sheet when the calendar day changes
   useEffect(() => {
     if (!cloudSyncSettled) return;
@@ -1255,12 +1542,11 @@ export default function App() {
     const checkDayRollover = () => {
       // Wait until initial Firestore config download settles before rolling over
       if (!IS_ISOLATED_STORE && syncStatusRef.current === 'connecting') return;
-      // If connected to shared Firestore ledger, only the verified Admin creates & pushes the next-day sheet
-      if (!IS_ISOLATED_STORE && remoteConfig && !canWriteCloudRef.current) return;
-      // In local-only mode on main store, require admin unlock before mutating
-      if (!IS_ISOLATED_STORE && !remoteConfig && !isAdmin) return;
+      // Require admin unlock (or isolated store) before mutating or rolling over
+      if (!IS_ISOLATED_STORE && !isAdmin && !canWriteCloudRef.current) return;
 
       const today = getLocalTodayDate();
+
       let lastRollover: string | null = null;
       let lastMonthlyReset: string | null = null;
       let deletedToday = false;
@@ -1294,19 +1580,17 @@ export default function App() {
       stateRef.current = result.nextState;
       setState(result.nextState);
 
-      if (canWriteCloudRef.current) {
-        if (result.createdNewSheet && result.nextState.sheets[0]) {
-          scheduleCloudSync({
-            sheetId: result.nextState.sheets[0].id,
-            config: true,
-            immediate: true,
-          });
-        } else if (result.switchedSheet) {
-          scheduleCloudSync({
-            config: true,
-            immediate: true,
-          });
-        }
+      if (result.createdNewSheet && result.nextState.sheets[0]) {
+        scheduleCloudSync({
+          sheetId: result.nextState.sheets[0].id,
+          config: true,
+          immediate: true,
+        });
+      } else if (result.switchedSheet && canWriteCloudRef.current) {
+        scheduleCloudSync({
+          config: true,
+          immediate: true,
+        });
       }
     };
 
@@ -1320,7 +1604,7 @@ export default function App() {
       window.removeEventListener('focus', checkDayRollover);
       document.removeEventListener('visibilitychange', checkDayRollover);
     };
-  }, [cloudSyncSettled, isAdmin, canWriteCloud, remoteConfig, syncStatus, scheduleCloudSync]);
+  }, [cloudSyncSettled, isAdmin, canWriteCloud, remoteConfigId, scheduleCloudSync]);
 
   const activeSheet = useMemo(() => {
     return (
@@ -1386,17 +1670,25 @@ export default function App() {
     });
   }, [activeSheet, state.itemConfigs, rowFilter, searchQuery, memberNameMap]);
 
-  const updateActiveSheet = (updater: (sheet: LedgerSheet) => LedgerSheet) => {
+  const updateActiveSheet = (
+    updater: (sheet: LedgerSheet) => LedgerSheet,
+    syncOpts?: { immediate?: boolean; config?: boolean }
+  ) => {
     if (!isAdmin) return;
+    const targetSheetId = activeSheet.id;
     setState((prev) => ({
       ...prev,
       sheets: prev.sheets.map((s) =>
-        s.id === activeSheet.id
+        s.id === targetSheetId
           ? { ...updater(s), updatedAt: new Date().toISOString() }
           : s
       ),
     }));
-    scheduleCloudSync({ sheetId: activeSheet.id });
+    scheduleCloudSync({
+      sheetId: targetSheetId,
+      config: syncOpts?.config,
+      immediate: syncOpts?.immediate,
+    });
   };
 
   const handleUpdateRow = (
@@ -1444,54 +1736,156 @@ export default function App() {
     mode: 'add' | 'replace'
   ) => {
     if (!isAdmin || entries.length === 0) return;
+    const targetSheetId = activeSheet.id;
     const entryMap = new Map<
       number,
       { quantities: Record<string, number>; bayar: number }
     >();
     for (const entry of entries) {
-      entryMap.set(entry.rowNo, {
-        quantities: entry.quantities,
-        bayar: Math.max(0, Math.round(Number(entry.bayar) || 0)),
-      });
+      const rowNo = Math.max(1, Math.round(Number(entry.rowNo) || 0));
+      if (!rowNo) continue;
+      const incomingBayar = Math.max(0, Math.round(Number(entry.bayar) || 0));
+      const existing = entryMap.get(rowNo);
+      if (!existing) {
+        entryMap.set(rowNo, {
+          quantities: { ...entry.quantities },
+          bayar: incomingBayar,
+        });
+      } else if (mode === 'replace') {
+        entryMap.set(rowNo, {
+          quantities: { ...entry.quantities },
+          bayar: incomingBayar,
+        });
+      } else {
+        const mergedQuantities: Record<string, number> = { ...existing.quantities };
+        for (const [code, qty] of Object.entries(entry.quantities)) {
+          const cleanQty = Math.max(0, Math.round(Number(qty) || 0));
+          if (cleanQty > 0) {
+            mergedQuantities[code] = (mergedQuantities[code] || 0) + cleanQty;
+          }
+        }
+        entryMap.set(rowNo, {
+          quantities: mergedQuantities,
+          bayar: existing.bayar + incomingBayar,
+        });
+      }
     }
 
-    updateActiveSheet((sheet) => ({
-      ...sheet,
-      rows: sheet.rows.map((row) => {
-        const scanned = entryMap.get(row.rowNo);
-        if (!scanned) return row;
+    if (entryMap.size === 0) return;
 
-        if (mode === 'replace') {
-          const nextQuantities: Record<string, number> = { ...row.quantities };
-          for (const cfg of state.itemConfigs) {
-            nextQuantities[cfg.code] = Math.max(
-              0,
-              Math.round(scanned.quantities[cfg.code] || 0)
-            );
+    const existingRowNos = new Set(activeSheet.rows.map((r) => r.rowNo));
+    const missingRowNos = Array.from(entryMap.keys())
+      .filter((no) => !existingRowNos.has(no))
+      .sort((a, b) => a - b);
+
+    setState((prev) => {
+      const memberNos = new Set(prev.members.map((m) => m.rowNo));
+      const nextMembers =
+        missingRowNos.some((no) => !memberNos.has(no))
+          ? [
+              ...prev.members,
+              ...missingRowNos
+                .filter((no) => !memberNos.has(no))
+                .map((rowNo) => ({ rowNo, name: '' })),
+            ].sort((a, b) => a.rowNo - b.rowNo)
+          : prev.members;
+
+      return {
+        ...prev,
+        members: nextMembers,
+        sheets: prev.sheets.map((sheet) => {
+          if (sheet.id !== targetSheetId) return sheet;
+          const updatedExistingRows = sheet.rows.map((row) => {
+            const scanned = entryMap.get(row.rowNo);
+            if (!scanned) return row;
+
+            if (mode === 'replace') {
+              const nextQuantities: Record<string, number> = { ...row.quantities };
+              for (const cfg of prev.itemConfigs) {
+                nextQuantities[cfg.code] = Math.max(
+                  0,
+                  Math.round(scanned.quantities[cfg.code] || 0)
+                );
+              }
+              return {
+                ...row,
+                quantities: nextQuantities,
+                bayar: scanned.bayar,
+              };
+            }
+
+            const nextQuantities: Record<string, number> = { ...row.quantities };
+            for (const [code, qty] of Object.entries(scanned.quantities)) {
+              const cleanQty = Math.max(0, Math.round(Number(qty) || 0));
+              if (cleanQty > 0) {
+                nextQuantities[code] = (nextQuantities[code] || 0) + cleanQty;
+              }
+            }
+            return {
+              ...row,
+              quantities: nextQuantities,
+              bayar:
+                scanned.bayar > 0
+                  ? Math.max(0, Math.round((row.bayar || 0) + scanned.bayar))
+                  : row.bayar,
+            };
+          });
+
+          const rowSet = new Set(updatedExistingRows.map((r) => r.rowNo));
+          const appendedRows: LedgerRow[] = [];
+          for (const [rowNo, scanned] of entryMap.entries()) {
+            if (rowSet.has(rowNo)) continue;
+            const cleanQuantities: Record<string, number> = {};
+            for (const cfg of prev.itemConfigs) {
+              const val = Math.max(0, Math.round(scanned.quantities[cfg.code] || 0));
+              if (val > 0) cleanQuantities[cfg.code] = val;
+            }
+            appendedRows.push({
+              rowNo,
+              quantities: cleanQuantities,
+              saldoAwal: 0,
+              bayar: scanned.bayar,
+              paymentMethod: 'cash',
+              service: '',
+              belanja: '',
+              catatan: '',
+            });
           }
+
+          const nextRows =
+            appendedRows.length > 0
+              ? [...updatedExistingRows, ...appendedRows].sort((a, b) => a.rowNo - b.rowNo)
+              : updatedExistingRows;
+
           return {
-            ...row,
-            quantities: nextQuantities,
-            bayar: scanned.bayar,
+            ...sheet,
+            rows: nextRows,
+            updatedAt: new Date().toISOString(),
           };
-        }
+        }),
+      };
+    });
 
-        const nextQuantities: Record<string, number> = { ...row.quantities };
-        for (const [code, qty] of Object.entries(scanned.quantities)) {
-          if (qty > 0) {
-            nextQuantities[code] = (nextQuantities[code] || 0) + qty;
-          }
-        }
-        return {
-          ...row,
-          quantities: nextQuantities,
-          bayar:
-            scanned.bayar > 0
-              ? Math.max(0, Math.round((row.bayar || 0) + scanned.bayar))
-              : row.bayar,
-        };
-      }),
-    }));
+    scheduleCloudSync({
+      sheetId: targetSheetId,
+      config: missingRowNos.length > 0,
+      immediate: true,
+    });
+
+    if (IS_ISOLATED_STORE) {
+      showActionNotice(
+        `Hasil scan (${entryMap.size} nomor) tersimpan di perangkat ini.`
+      );
+    } else if (canWriteCloudRef.current) {
+      showActionNotice(
+        `Hasil scan (${entryMap.size} nomor) diterapkan dan disinkronkan ke Cloud.`
+      );
+    } else {
+      showActionNotice(
+        `Hasil scan (${entryMap.size} nomor) disimpan sementara di perangkat ini. Masuk Cloud agar tersinkron ke semua perangkat.`,
+        'warning'
+      );
+    }
   };
 
   const handleAddRow = (afterRowNo?: number) => {
@@ -1607,13 +2001,15 @@ export default function App() {
     pageNumber: number;
     carryForwardBalances: boolean;
     rowCount: number;
+    sourceSheet?: LedgerSheet;
   }) => {
     if (!isAdmin) return;
+    const baseSheet = options.sourceSheet ?? activeSheet;
     const newId = `sheet-${options.date}-${Date.now()}`;
     let rows: LedgerRow[];
 
-    if (options.carryForwardBalances && activeSheet) {
-      rows = activeSheet.rows.map((prevRow) => {
+    if (options.carryForwardBalances && baseSheet) {
+      rows = baseSheet.rows.map((prevRow) => {
         const rem = calculateRowRemaining(prevRow, state.itemConfigs);
         return {
           rowNo: prevRow.rowNo,
@@ -1642,11 +2038,11 @@ export default function App() {
     const defaultEsCream = IS_ISOLATED_STORE ? 0 : DEFAULT_ES_CREAM_STOCK;
     const esCreamCode =
       state.itemConfigs.find((c) => c.code.toUpperCase() === 'S')?.code ?? 'S';
-    const nextEsCreamStock = activeSheet
+    const nextEsCreamStock = baseSheet
       ? Math.max(
           0,
-          (activeSheet.esCreamStock ?? defaultEsCream) -
-            activeSheet.rows.reduce(
+          (baseSheet.esCreamStock ?? defaultEsCream) -
+            baseSheet.rows.reduce(
               (sum, r) => sum + (r.quantities[esCreamCode] || 0),
               0
             )
@@ -1682,6 +2078,35 @@ export default function App() {
     setRowFilter('all');
     setSearchQuery('');
     scheduleCloudSync({ sheetId: newId, config: true, immediate: true });
+
+    if (IS_ISOLATED_STORE) {
+      showActionNotice(
+        `Lembar baru ${formatDateIndo(options.date)} (Hal. ${options.pageNumber}) dibuat & disimpan.`
+      );
+    } else if (canWriteCloudRef.current) {
+      showActionNotice(
+        `Lembar baru ${formatDateIndo(options.date)} (Hal. ${options.pageNumber}) dibuat & disinkronkan ke Cloud.`
+      );
+    } else {
+      showActionNotice(
+        `Lembar baru ${formatDateIndo(options.date)} (Hal. ${options.pageNumber}) dibuat di perangkat ini. Masuk Cloud agar tersimpan ke Cloud.`,
+        'warning'
+      );
+    }
+  };
+
+  const handleAdvanceNextDay = () => {
+    if (!isAdmin) return;
+    const latestSheet = sortedSheets[0] ?? activeSheet;
+    if (!latestSheet) return;
+    const nextDate = getNextDateStr(latestSheet.date);
+    handleCreateSheet({
+      date: nextDate,
+      pageNumber: nextPageNumber,
+      carryForwardBalances: true,
+      rowCount: Math.max(1, latestSheet.rows.length),
+      sourceSheet: latestSheet,
+    });
   };
 
   const handleExportCsv = (sheet: LedgerSheet) => {
@@ -1814,10 +2239,11 @@ export default function App() {
       activeSheetId: nextActiveId,
     }));
     syncedRevsRef.current.delete(sheetId);
+    dirtySheetIdsRef.current.delete(sheetId);
+    sheetMutationSeqRef.current.delete(sheetId);
 
     const activeRemote = remoteConfigRef.current;
     if (canWriteCloudRef.current && firebaseUserRef.current && activeRemote) {
-      dirtySheetIdsRef.current.delete(sheetId);
       const optimisticNextIndex = activeRemote.sheetIndex.filter((e) => e.id !== sheetId);
       remoteConfigRef.current = {
         ...activeRemote,
@@ -2603,6 +3029,24 @@ export default function App() {
         </header>
 
         <main className="print-full flex-1 p-4 sm:p-6 max-w-[1400px] w-full mx-auto space-y-5">
+          {!IS_ISOLATED_STORE && isAdmin && !firebaseUser && remoteConfig && (
+            <div className="no-print px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <div>
+                  <strong>Mode Edit Lokal (Belum Login Cloud):</strong> Perubahan scan kamera &amp; lembar hari baru tersimpan di perangkat ini, namun belum tersinkron ke Cloud / perangkat lain. Masuk dengan akun Cloud agar tersimpan permanen.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCloudModalOpen(true)}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg self-start sm:self-auto whitespace-nowrap cursor-pointer"
+              >
+                Login Cloud Sekarang
+              </button>
+            </div>
+          )}
+
           {!IS_ISOLATED_STORE && firebaseUser &&
             (syncStatus === 'unverified' ||
               syncStatus === 'unauthorized' ||
@@ -2637,6 +3081,33 @@ export default function App() {
                 </button>
               </div>
             )}
+
+          {actionNotice && (
+            <div
+              className={`no-print px-4 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                actionNotice.type === 'warning'
+                  ? 'bg-amber-50 border-amber-200 text-amber-950'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                {actionNotice.type === 'warning' ? (
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                )}
+                <span className="font-medium">{actionNotice.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionNotice(null)}
+                aria-label="Tutup pemberitahuan"
+                className="p-1 rounded hover:bg-black/5 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {effectiveTab === 'ledger' && (
             <>
@@ -2695,6 +3166,18 @@ export default function App() {
                           className="w-12 font-mono text-xs sm:text-sm text-center text-slate-900 tabular-nums focus:outline-none bg-transparent"
                         />
                       </label>
+
+                      <button
+                        type="button"
+                        onClick={handleAdvanceNextDay}
+                        title={`Buat & pindah ke hari berikutnya (${formatDateIndo(
+                          getNextDateStr((sortedSheets[0] ?? activeSheet).date)
+                        )}) dengan menarik Sisa Akhir`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <CalendarPlus className="w-3.5 h-3.5 text-blue-700" />
+                        Hari Selanjutnya
+                      </button>
                     </>
                   ) : sortedSheets.length > 1 ? (
                     <label className="inline-flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm">
@@ -3094,6 +3577,8 @@ export default function App() {
           isOpen={isNewSheetOpen}
           onClose={() => setIsNewSheetOpen(false)}
           previousSheet={activeSheet}
+          latestSheetDate={sortedSheets[0]?.date}
+          existingDates={state.sheets.map((s) => s.date)}
           nextPageNumber={nextPageNumber}
           onCreateSheet={handleCreateSheet}
         />
@@ -3417,6 +3902,11 @@ export default function App() {
           itemConfigs={state.itemConfigs}
           members={state.members}
           sheetRows={activeSheet.rows}
+          cloudSyncNotice={
+            !IS_ISOLATED_STORE && !canWriteCloud && remoteConfig
+              ? 'Belum Login Cloud: hasil scan akan disimpan di perangkat ini sampai Anda masuk akun Cloud.'
+              : null
+          }
           onApply={handleApplyCameraScan}
         />
       )}

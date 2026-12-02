@@ -7,6 +7,8 @@ interface NewSheetModalProps {
   isOpen: boolean;
   onClose: () => void;
   previousSheet: LedgerSheet | undefined;
+  latestSheetDate?: string;
+  existingDates?: string[];
   nextPageNumber: number;
   onCreateSheet: (options: {
     date: string;
@@ -20,6 +22,8 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
   isOpen,
   onClose,
   previousSheet,
+  latestSheetDate,
+  existingDates = [],
   nextPageNumber,
   onCreateSheet,
 }) => {
@@ -32,8 +36,14 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
 
   const todayStr = getLocalDateStr(new Date());
   const [date, setDate] = useState<string>(() => {
-    if (previousSheet?.date) {
-      const d = new Date(previousSheet.date + 'T00:00:00');
+    const anchorDate =
+      latestSheetDate && previousSheet?.date
+        ? latestSheetDate > previousSheet.date
+          ? latestSheetDate
+          : previousSheet.date
+        : previousSheet?.date || latestSheetDate || '';
+    if (anchorDate) {
+      const d = new Date(anchorDate + 'T00:00:00');
       d.setDate(d.getDate() + 1);
       return getLocalDateStr(d);
     }
@@ -48,6 +58,8 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
   );
 
   if (!isOpen) return null;
+
+  const dateAlreadyExists = existingDates.includes(date);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,6 +131,12 @@ export const NewSheetModal: React.FC<NewSheetModalProps> = ({
               />
             </div>
           </div>
+
+          {dateAlreadyExists && (
+            <div className="px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
+              Lembar untuk tanggal <strong>{formatDateIndo(date)}</strong> sudah ada. Membuat lembar ini akan menambah halaman baru pada tanggal tersebut.
+            </div>
+          )}
 
           {previousSheet && (
             <label className="flex items-start gap-3 p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-50 transition-colors">
