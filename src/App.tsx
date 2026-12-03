@@ -194,10 +194,18 @@ function sanitizeStoreSlug(raw: string): string {
     .slice(0, 40);
 }
 
-const RAW_STORE_PARAM =
-  typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('toko') ?? ''
-    : '';
+const RAW_STORE_PARAM = (() => {
+  if (typeof window === 'undefined') return '';
+  const pathMatch = /^\/toko\/([^/]+)/i.exec(window.location.pathname);
+  if (pathMatch?.[1]) {
+    try {
+      return decodeURIComponent(pathMatch[1]);
+    } catch {
+      return pathMatch[1];
+    }
+  }
+  return new URLSearchParams(window.location.search).get('toko') ?? '';
+})();
 const ISOLATED_STORE_SLUG = sanitizeStoreSlug(RAW_STORE_PARAM);
 const IS_ISOLATED_STORE = ISOLATED_STORE_SLUG.length > 0;
 
@@ -1519,6 +1527,21 @@ export default function App() {
     } catch {
       // Ignore storage quota errors
     }
+    const cleanName = isolatedStoreName.trim() || formatDefaultStoreName(ISOLATED_STORE_SLUG);
+    document.title = `${cleanName} — DIAMOND`;
+    const appleMeta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+    if (appleMeta) {
+      appleMeta.setAttribute('content', cleanName.slice(0, 12));
+    }
+    const timer = window.setTimeout(() => {
+      const manifestLink = document.getElementById('app-manifest-link') as HTMLLinkElement | null;
+      if (manifestLink) {
+        manifestLink.href = `/api/manifest?toko=${encodeURIComponent(
+          ISOLATED_STORE_SLUG
+        )}&name=${encodeURIComponent(cleanName)}`;
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
   }, [isolatedStoreName]);
 
   // Flush pending cloud writes when app moves to background
@@ -2581,14 +2604,16 @@ export default function App() {
 
   const buildEmptyStoreUrl = (slugInput: string): string => {
     const cleanSlug = sanitizeStoreSlug(slugInput) || 'baru';
-    if (typeof window === 'undefined') return `?toko=${cleanSlug}`;
-    return `${window.location.origin}${window.location.pathname}?toko=${encodeURIComponent(cleanSlug)}`;
+    if (typeof window === 'undefined') return `/toko/${cleanSlug}`;
+    return `${window.location.origin}/toko/${encodeURIComponent(cleanSlug)}`;
   };
 
   const buildCurrentStoreUrl = (): string => {
     if (typeof window === 'undefined') return '';
-    if (IS_ISOLATED_STORE) return window.location.href;
-    return `${window.location.origin}${window.location.pathname}`;
+    if (IS_ISOLATED_STORE) {
+      return `${window.location.origin}/toko/${encodeURIComponent(ISOLATED_STORE_SLUG)}`;
+    }
+    return `${window.location.origin}/`;
   };
 
   const handleShareOrCopyUrl = async (
@@ -2849,7 +2874,11 @@ export default function App() {
           Bagikan / Tautan Toko
         </button>
 
-        <PWAInstallButton variant="sidebar" />
+        <PWAInstallButton
+          variant="sidebar"
+          storeSlug={IS_ISOLATED_STORE ? ISOLATED_STORE_SLUG : undefined}
+          storeName={IS_ISOLATED_STORE ? isolatedStoreName : undefined}
+        />
       </div>
     </div>
   );
@@ -2935,6 +2964,11 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton
+              variant="header"
+              storeSlug={IS_ISOLATED_STORE ? ISOLATED_STORE_SLUG : undefined}
+              storeName={IS_ISOLATED_STORE ? isolatedStoreName : undefined}
+            />
             {!IS_ISOLATED_STORE && (
               <button
                 type="button"
@@ -3785,18 +3819,19 @@ export default function App() {
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  const url = buildEmptyStoreUrl(shareStoreSlug);
-                  setIsShareModalOpen(false);
-                  window.location.assign(url);
-                }}
+              <a
+                href={buildEmptyStoreUrl(shareStoreSlug)}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setIsShareModalOpen(false)}
                 className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5 text-slate-500" />
                 Buka Mode Toko Kosong Sekarang
-              </button>
+              </a>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Untuk menginstal sebagai aplikasi toko terpisah di HP, salin link di atas lalu buka langsung di browser Chrome/Safari dan ketuk <strong>Instal Toko</strong>.
+              </p>
             </div>
 
             {/* Option 2: Current Store Link */}

@@ -234,9 +234,100 @@ function sanitizeMembers(raw: unknown): ScanMemberInput[] {
   return cleaned.sort((a, b) => a.rowNo - b.rowNo);
 }
 
+function sanitizeManifestSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+}
+
+function formatManifestStoreName(slug: string): string {
+  if (!slug || slug === 'baru') return 'Toko Baru';
+  return slug
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function buildDynamicManifest(slugInput: string, nameInput: string, modeInput: string) {
+  const slug = sanitizeManifestSlug(slugInput);
+  const icons = [
+    {
+      src: '/pwa-192x192.png',
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: '/pwa-512x512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: '/pwa-maskable-512x512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+  ];
+
+  if (!slug) {
+    return {
+      id: '/',
+      name: 'DIAMOND',
+      short_name: 'DIAMOND',
+      description:
+        'Aplikasi pembukuan harian untuk mencatat kode S-T-M-J-I-C, saldo awal, total tagihan, pembayaran, dan sisa piutang secara otomatis.',
+      start_url: '/',
+      scope: '/',
+      display: 'standalone',
+      theme_color: '#1d4ed8',
+      background_color: '#ffffff',
+      icons,
+    };
+  }
+
+  const cleanName = sanitizeText(nameInput, 40) || formatManifestStoreName(slug);
+  const isQueryMode = modeInput === 'query';
+  const storeBase = isQueryMode
+    ? `/?toko=${encodeURIComponent(slug)}`
+    : `/toko/${encodeURIComponent(slug)}`;
+  const startUrl = isQueryMode
+    ? `/?toko=${encodeURIComponent(slug)}&pwa=1`
+    : `/toko/${encodeURIComponent(slug)}?pwa=1`;
+  const scope = isQueryMode ? '/' : `/toko/${encodeURIComponent(slug)}`;
+
+  return {
+    id: storeBase,
+    name: `DIAMOND — ${cleanName}`,
+    short_name: cleanName.slice(0, 12),
+    description: `Buku kas harian terpisah untuk ${cleanName}. Data tersimpan khusus untuk toko ini.`,
+    start_url: startUrl,
+    scope,
+    display: 'standalone',
+    theme_color: '#1d4ed8',
+    background_color: '#ffffff',
+    icons,
+  };
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
+
+  app.get('/api/manifest', (req: Request, res: Response) => {
+    const rawToko = typeof req.query.toko === 'string' ? req.query.toko : '';
+    const rawName = typeof req.query.name === 'string' ? req.query.name : '';
+    const rawMode = typeof req.query.mode === 'string' ? req.query.mode : '';
+    const manifest = buildDynamicManifest(rawToko, rawName, rawMode);
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.send(JSON.stringify(manifest, null, 2));
+  });
 
   app.use('/api', express.json({ limit: '10mb' }));
 
@@ -804,7 +895,30 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     app.use(express.static(DIST_DIR, { index: false }));
-    app.get('*', (_req: Request, res: Response) => {
+    app.get('*', (req: Request, res: Response) => {
+      const pathMatch = /^\/toko\/([^/]+)/i.exec(req.path);
+      const rawToko =
+        (pathMatch?.[1] ? decodeURIComponent(pathMatch[1]) : '') ||
+        (typeof req.query.toko === 'string' ? req.query.toko : '');
+      const slug = sanitizeManifestSlug(rawToko);
+      if (slug) {
+        try {
+          const indexPath = path.join(DIST_DIR, 'index.html');
+          let html = fs.readFileSync(indexPath, 'utf8');
+          const storeTitle = formatManifestStoreName(slug);
+          html = html
+            .replace(/<title>.*?<\/title>/i, `<title>${storeTitle} — DIAMOND</title>`)
+            .replace(
+              /<meta name="apple-mobile-web-app-title" content=".*?" \/>/i,
+              `<meta name="apple-mobile-web-app-title" content="${storeTitle.slice(0, 12)}" />`
+            );
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.send(html);
+          return;
+        } catch {
+          // Fallback to sendFile below
+        }
+      }
       res.sendFile(path.join(DIST_DIR, 'index.html'));
     });
   }

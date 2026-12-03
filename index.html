@@ -24,7 +24,77 @@
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <link rel="manifest" href="/manifest.json" />
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var rawToko = params.get('toko') || '';
+        if (!rawToko) {
+          var m = window.location.pathname.match(/^\/toko\/([^/]+)/i);
+          if (m && m[1]) {
+            try {
+              rawToko = decodeURIComponent(m[1]);
+            } catch (e) {
+              rawToko = m[1];
+            }
+          }
+        }
+        var slug = rawToko
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 40);
+        var manifestHref = '/manifest.json';
+        if (slug) {
+          if (window.location.pathname.indexOf('/toko/' + slug) !== 0) {
+            var pwaParam = params.get('pwa') === '1' ? '?pwa=1' : '';
+            try {
+              window.history.replaceState(
+                null,
+                '',
+                '/toko/' + encodeURIComponent(slug) + pwaParam
+              );
+            } catch (e) {}
+          }
+          var storeName = '';
+          try {
+            storeName =
+              localStorage.getItem('buku-harian-store-' + slug + '-name') || '';
+          } catch (e) {}
+          storeName = storeName.trim();
+          if (!storeName) {
+            storeName =
+              slug === 'baru'
+                ? 'Toko Baru'
+                : slug
+                    .split(/[-_]+/)
+                    .filter(Boolean)
+                    .map(function (p) {
+                      return p.charAt(0).toUpperCase() + p.slice(1);
+                    })
+                    .join(' ');
+          }
+          document.title = storeName + ' — DIAMOND';
+          var appleMeta = document.querySelector(
+            'meta[name="apple-mobile-web-app-title"]'
+          );
+          if (appleMeta) {
+            appleMeta.setAttribute('content', storeName.slice(0, 12));
+          }
+          manifestHref =
+            '/api/manifest?toko=' +
+            encodeURIComponent(slug) +
+            '&name=' +
+            encodeURIComponent(storeName);
+        }
+        var link = document.createElement('link');
+        link.id = 'app-manifest-link';
+        link.rel = 'manifest';
+        link.href = manifestHref;
+        document.head.appendChild(link);
+      })();
+    </script>
+    <noscript><link rel="manifest" href="/manifest.json" /></noscript>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

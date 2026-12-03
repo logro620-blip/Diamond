@@ -55,11 +55,26 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: /\/api\/manifest(\?.*)?$/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'store-manifest-cache',
+                expiration: {
+                  maxEntries: 30,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {
           enabled: true,
           type: 'module',
+          navigateFallbackAllowlist: [/^\/$/, /^\/toko\//],
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

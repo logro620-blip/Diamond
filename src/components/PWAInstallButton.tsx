@@ -1,28 +1,79 @@
 import React, { useState } from 'react';
-import { Download, Smartphone, X } from 'lucide-react';
+import { Check, Copy, Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
   variant?: 'header' | 'sidebar';
+  storeSlug?: string;
+  storeName?: string;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = 'header',
+  storeSlug,
+  storeName,
 }) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isInsideMainStandalone, isIOS, install } =
+    usePWAInstall({ storeSlug });
   const [showGuide, setShowGuide] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const isIsolatedStore = Boolean(storeSlug && storeSlug.trim().length > 0);
+  const appDisplayName = isIsolatedStore ? storeName?.trim() || 'Toko Baru' : 'DIAMOND';
 
   if (isInstalled) {
     return null;
   }
 
+  const getCleanInstallUrl = (): string => {
+    if (typeof window === 'undefined') return '';
+    if (isIsolatedStore && storeSlug) {
+      return `${window.location.origin}/toko/${encodeURIComponent(storeSlug.trim())}`;
+    }
+    return window.location.origin;
+  };
+
+  const handleCopyInstallUrl = async () => {
+    const targetUrl = getCleanInstallUrl();
+    if (!targetUrl) return;
+    let ok = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(targetUrl);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      try {
+        const input = document.createElement('input');
+        input.value = targetUrl;
+        input.setAttribute('readonly', '');
+        input.className = 'fixed opacity-0 pointer-events-none';
+        document.body.appendChild(input);
+        input.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(input);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 2200);
+    }
+  };
+
   const handleClick = async () => {
-    if (isInstallable) {
+    if (isInstallable && !isInsideMainStandalone) {
       const accepted = await install();
       if (accepted) return;
     }
     setShowGuide(true);
   };
+
+  const buttonLabel = isIsolatedStore ? 'Instal Toko' : 'Instal';
 
   return (
     <>
@@ -33,17 +84,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
         >
           <Download className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-          Download / Instal Aplikasi
+          {isIsolatedStore ? `Instal ${appDisplayName}` : 'Download / Instal Aplikasi'}
         </button>
       ) : (
         <button
           type="button"
           onClick={() => void handleClick()}
-          title="Instal aplikasi DIAMOND ke layar utama HP"
+          title={`Instal ${appDisplayName} ke layar utama HP`}
           className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Download className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-          <span className="hidden sm:inline">Instal</span>
+          <span className="hidden sm:inline">{buttonLabel}</span>
         </button>
       )}
 
@@ -60,7 +111,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               <div className="flex items-center gap-2">
                 <Smartphone className="w-4 h-4 text-red-600" />
                 <h3 className="text-base font-semibold text-slate-900">
-                  Instal Aplikasi DIAMOND
+                  Instal {appDisplayName}
                 </h3>
               </div>
               <button
@@ -73,7 +124,30 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               </button>
             </div>
 
-            {isIOS ? (
+            {isInsideMainStandalone && isIsolatedStore ? (
+              <div className="space-y-3 text-xs text-slate-700 leading-relaxed">
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-950">
+                  Halaman toko ini terbuka <strong>di dalam aplikasi utama DIAMOND</strong>. Agar terinstal sebagai aplikasi toko terpisah dan tidak membuka aplikasi utama:
+                </div>
+                <ol className="list-decimal list-inside space-y-1.5">
+                  <li>
+                    Ketuk tombol <strong>Salin Link Toko</strong> di bawah ini.
+                  </li>
+                  <li>
+                    Buka aplikasi browser <strong>Chrome</strong> (Android) atau{' '}
+                    <strong>Safari</strong> (iPhone), lalu tempel &amp; buka tautan tersebut.
+                  </li>
+                  <li>
+                    Setelah terbuka di browser, ketuk tombol{' '}
+                    <strong>Instal Toko</strong> atau menu{' '}
+                    <strong>Tambahkan ke layar utama</strong>.
+                  </li>
+                </ol>
+                <div className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono text-[11px] text-slate-600 break-all select-all">
+                  {getCleanInstallUrl()}
+                </div>
+              </div>
+            ) : isIOS ? (
               <div className="space-y-2 text-xs text-slate-700 leading-relaxed">
                 <p className="font-medium text-slate-900">
                   Langkah untuk iPhone / iPad (Safari):
@@ -88,7 +162,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   </li>
                   <li>
                     Ketuk <strong>Tambah (Add)</strong> untuk menyimpan ikon{' '}
-                    <strong>DIAMOND</strong>.
+                    <strong>{appDisplayName}</strong>.
                   </li>
                 </ol>
               </div>
@@ -99,8 +173,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 </p>
                 <ol className="list-decimal list-inside space-y-1.5">
                   <li>
-                    Pastikan aplikasi dibuka langsung di <strong>Chrome</strong>{' '}
-                    (jika masih di dalam WhatsApp / preview, ketuk{' '}
+                    Pastikan tautan toko ini dibuka langsung di{' '}
+                    <strong>Chrome</strong> (jika masih di WhatsApp / dalam aplikasi lain, ketuk{' '}
                     <strong>⋮ → Buka di Chrome</strong>).
                   </li>
                   <li>
@@ -115,14 +189,34 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             )}
 
             <div className="flex items-center gap-2 pt-1">
-              {isInstallable && (
+              {isInsideMainStandalone && isIsolatedStore ? (
                 <button
                   type="button"
-                  onClick={() => void install().then((ok) => ok && setShowGuide(false))}
-                  className="flex-1 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
+                  onClick={() => void handleCopyInstallUrl()}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
                 >
-                  Instal Sekarang
+                  {copiedUrl ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      Link Tersalin
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Salin Link Toko
+                    </>
+                  )}
                 </button>
+              ) : (
+                isInstallable && (
+                  <button
+                    type="button"
+                    onClick={() => void install().then((ok) => ok && setShowGuide(false))}
+                    className="flex-1 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
+                  >
+                    Instal Sekarang
+                  </button>
+                )
               )}
               <button
                 type="button"
