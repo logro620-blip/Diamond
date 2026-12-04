@@ -69,6 +69,19 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: /\/api\/presence$/i,
+              method: 'POST',
+              handler: 'NetworkOnly',
+              options: {
+                backgroundSync: {
+                  name: 'gps-presence-sync',
+                  options: {
+                    maxRetentionTime: 24 * 60,
+                  },
+                },
+              },
+            },
           ],
         },
         devOptions: {

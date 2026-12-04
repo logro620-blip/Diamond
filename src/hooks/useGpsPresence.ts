@@ -11,7 +11,7 @@ import {
   subscribeGpsPresence,
 } from '../lib/gpsFirestore';
 
-export const PRESENCE_STALE_MS = 75_000;
+export const PRESENCE_STALE_MS = 300_000;
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const POLL_FALLBACK_MS = 15_000;
 const MAX_TRAIL_POINTS = 600;
@@ -103,6 +103,38 @@ function getIdentityStorageKey(ledgerKey: string): string {
 
 function getTrailStorageKey(ledgerKey: string, rowNo: number): string {
   return `diamond-gps-trail-${ledgerKey}-${rowNo}-v1`;
+}
+
+function getAlwaysOnStorageKey(ledgerKey: string): string {
+  return `diamond-gps-always-on-${ledgerKey}-v1`;
+}
+
+function getWakeLockStorageKey(ledgerKey: string): string {
+  return `diamond-gps-wakelock-${ledgerKey}-v1`;
+}
+
+function getPendingSyncStorageKey(ledgerKey: string): string {
+  return `diamond-gps-pending-${ledgerKey}-v1`;
+}
+
+function loadBooleanPref(key: string, defaultValue: boolean): boolean {
+  if (typeof window === 'undefined') return defaultValue;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return defaultValue;
+    return raw === '1';
+  } catch {
+    return defaultValue;
+  }
+}
+
+function saveBooleanPref(key: string, value: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(key, value ? '1' : '0');
+  } catch {
+    // Ignore storage error
+  }
 }
 
 interface StoredTrailSnapshot {
@@ -249,6 +281,16 @@ export function useGpsPresence(ledgerKey: string) {
     return cleaned || 'main';
   }, [ledgerKey]);
 
+  const [alwaysOnGps, setAlwaysOnGpsState] = useState<boolean>(() =>
+    loadBooleanPref(getAlwaysOnStorageKey(safeLedgerKey), true)
+  );
+  const [keepScreenAwake, setKeepScreenAwakeState] = useState<boolean>(() =>
+    loadBooleanPref(getWakeLockStorageKey(safeLedgerKey), false)
+  );
+  const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
+  const wakeLockSupported =
+    typeof navigator !== 'undefined' && 'wakeLock' in navigator;
+
   const [identity, setIdentity] = useState<ConfirmedUserIdentity | null>(() =>
     loadSavedIdentity(safeLedgerKey)
   );
@@ -279,6 +321,9 @@ export function useGpsPresence(ledgerKey: string) {
   const identityRef = useRef<ConfirmedUserIdentity | null>(identity);
   identityRef.current = identity;
 
+  const alwaysOnGpsRef = useRef<boolean>(alwaysOnGps);
+  alwaysOnGpsRef.current = alwaysOnGps;
+
   const localGpsRef = useRef<LocalGpsState>(localGps);
   localGpsRef.current = localGps;
 
@@ -287,10 +332,17 @@ export function useGpsPresence(ledgerKey: string) {
 
   const lastPostAtRef = useRef<number>(0);
   const lastFirestorePostAtRef = useRef<number>(0);
+  const lastGpsFixAtRef = useRef<number>(0);
   const clockOffsetRef = useRef<number>(0);
   clockOffsetRef.current = serverClockOffsetMs;
 
   useEffect(() => {
+    const savedAlwaysOn = loadBooleanPref(getAlwaysOnStorageKey(safeLedgerKey), true);
+    setAlwaysOnGpsState(savedAlwaysOn);
+    alwaysOnGpsRef.current = savedAlwaysOn;
+
+    const savedWakeLock = loadBooleanPref(getWakeLockStorageKey(safeLedgerKey), false);
+    setKeepScreenAwakeState(savedWakeLock);
     const savedId = loadSavedIdentity(safeLedgerKey);
     setIdentity(savedId);
     identityRef.current = savedId;
@@ -311,6 +363,26 @@ export function useGpsPresence(ledgerKey: string) {
     });
   }, [safeLedgerKey]);
 
+  const setAlwaysOnGps = useCallback(
+    (enabled: boolean) => {
+      setAlwaysOnGpsState(enabled);
+      alwaysOnGpsRef.current = enabled;
+      saveBooleanPref(getAlwaysOnStorageKey(safeLedgerKey), enabled);
+    },
+    [safeLedgerKey]
+  );
+
+  const toggleKeepScreenAwake = useCallback(
+    (next?: boolean) => {
+      setKeepScreenAwakeState((prev) => {
+        const target = typeof next === 'boolean' ? next : !prev;
+        saveBooleanPref(getWakeLockStorageKey(safeLedgerKey), target);
+        return target;
+      });
+    },
+    [safeLedgerKey]
+  );
+
   const publishPresence = useCallback(
     async (
       targetIdentity: ConfirmedUserIdentity,
@@ -319,7 +391,32 @@ export function useGpsPresence(ledgerKey: string) {
       resetTrail: boolean = false,
       forceFirestore: boolean = false
     ) => {
+      const apiPayload = {
+        ledgerKey: safeLedgerKey,
+        rowNo: targetIdentity.rowNo,
+        name: targetIdentity.name,
+        deviceId: targetIdentity.deviceId,
+        lat: gps.lat,
+        lng: gps.lng,
+        accuracy: gps.accuracy,
+        speedKmh: gps.speedKmh,
+        headingDeg: gps.headingDeg,
+        gpsStatus: gps.gpsStatus,
+        distanceMeters: gps.distanceMeters,
+        trail: resetTrail ? [] : gps.trail,
+        resetTrail,
+        online,
+      };
+
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        try {
+          localStorage.setItem(
+            getPendingSyncStorageKey(safeLedgerKey),
+            JSON.stringify({ targetIdentity, gps, online, resetTrail, savedAt: Date.now() })
+          );
+        } catch {
+          // Ignore storage errors
+        }
         return;
       }
 
@@ -353,24 +450,14 @@ export function useGpsPresence(ledgerKey: string) {
         const res = await fetch('/api/presence', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ledgerKey: safeLedgerKey,
-            rowNo: targetIdentity.rowNo,
-            name: targetIdentity.name,
-            deviceId: targetIdentity.deviceId,
-            lat: gps.lat,
-            lng: gps.lng,
-            accuracy: gps.accuracy,
-            speedKmh: gps.speedKmh,
-            headingDeg: gps.headingDeg,
-            gpsStatus: gps.gpsStatus,
-            distanceMeters: gps.distanceMeters,
-            trail: gps.trail,
-            resetTrail,
-            online,
-          }),
+          body: JSON.stringify(apiPayload),
         });
         if (!res.ok) return;
+        try {
+          localStorage.removeItem(getPendingSyncStorageKey(safeLedgerKey));
+        } catch {
+          // Ignore
+        }
         const data = (await res.json()) as {
           record?: GpsPresenceRecord;
           serverTime?: number;
@@ -386,7 +473,56 @@ export function useGpsPresence(ledgerKey: string) {
           }));
         }
       } catch {
-        // Keep silent while offline or transient network drops
+        try {
+          localStorage.setItem(
+            getPendingSyncStorageKey(safeLedgerKey),
+            JSON.stringify({ targetIdentity, gps, online, resetTrail, savedAt: Date.now() })
+          );
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    },
+    [safeLedgerKey]
+  );
+
+  const sendOnlineKeepaliveBeacon = useCallback(
+    (targetIdentity: ConfirmedUserIdentity | null, gps: LocalGpsState) => {
+      if (!targetIdentity || typeof navigator === 'undefined') return;
+      const payload = JSON.stringify({
+        ledgerKey: safeLedgerKey,
+        rowNo: targetIdentity.rowNo,
+        name: targetIdentity.name,
+        deviceId: targetIdentity.deviceId,
+        lat: gps.lat,
+        lng: gps.lng,
+        accuracy: gps.accuracy,
+        speedKmh: gps.speedKmh,
+        headingDeg: gps.headingDeg,
+        gpsStatus: gps.gpsStatus,
+        distanceMeters: gps.distanceMeters,
+        trail: gps.trail.slice(-150),
+        resetTrail: false,
+        online: true,
+      });
+      if (typeof navigator.sendBeacon === 'function') {
+        try {
+          const blob = new Blob([payload], { type: 'text/plain;charset=UTF-8' });
+          navigator.sendBeacon('/api/presence', blob);
+          return;
+        } catch {
+          // Fallback to keepalive fetch
+        }
+      }
+      try {
+        void fetch('/api/presence', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        });
+      } catch {
+        // Ignore
       }
     },
     [safeLedgerKey]
@@ -489,6 +625,7 @@ export function useGpsPresence(ledgerKey: string) {
         errorMessage: null,
       };
       const hadFirstFix = localGpsRef.current.lat === null;
+      lastGpsFixAtRef.current = now;
       setLocalGps(nextGps);
       localGpsRef.current = nextGps;
 
@@ -679,6 +816,7 @@ export function useGpsPresence(ledgerKey: string) {
     const prev = identityRef.current;
     if (prev) {
       notifyOfflineBeacon(prev);
+      void markRowOfflineInFirestore(safeLedgerKey, prev.rowNo);
     }
     try {
       localStorage.removeItem(getIdentityStorageKey(safeLedgerKey));
@@ -689,12 +827,33 @@ export function useGpsPresence(ledgerKey: string) {
     identityRef.current = null;
   }, [notifyOfflineBeacon, safeLedgerKey]);
 
-  // Automatic GPS watcher + heartbeat once identity is confirmed
+  // Automatic GPS watcher + persistent background heartbeat once identity is confirmed
   useEffect(() => {
     if (!identity) return;
 
     let watchId: number | null = null;
-    if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+    let permissionStatus: PermissionStatus | null = null;
+
+    const startGeolocationWatch = () => {
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        const unavailableState: LocalGpsState = {
+          ...localGpsRef.current,
+          gpsStatus: 'unavailable',
+          errorMessage: 'Browser tidak mendukung GPS.',
+        };
+        setLocalGps(unavailableState);
+        localGpsRef.current = unavailableState;
+        return;
+      }
+
+      if (watchId !== null) {
+        try {
+          navigator.geolocation.clearWatch(watchId);
+        } catch {
+          // Ignore
+        }
+      }
+
       navigator.geolocation.getCurrentPosition(
         handleGeolocationSuccess,
         handleGeolocationError,
@@ -714,69 +873,215 @@ export function useGpsPresence(ledgerKey: string) {
           maximumAge: 4000,
         }
       );
-    } else {
-      const unavailableState: LocalGpsState = {
-        ...localGpsRef.current,
-        gpsStatus: 'unavailable',
-        errorMessage: 'Browser tidak mendukung GPS.',
-      };
-      setLocalGps(unavailableState);
-      localGpsRef.current = unavailableState;
+    };
+
+    startGeolocationWatch();
+
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'geolocation' })
+        .then((status) => {
+          permissionStatus = status;
+          status.onchange = () => {
+            if (status.state === 'granted') {
+              startGeolocationWatch();
+            }
+          };
+        })
+        .catch(() => {
+          // Permissions API optional on older iOS Safari
+        });
     }
 
+    const flushPendingSync = () => {
+      try {
+        const raw = localStorage.getItem(getPendingSyncStorageKey(safeLedgerKey));
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as {
+          targetIdentity?: ConfirmedUserIdentity;
+          gps?: LocalGpsState;
+          online?: boolean;
+          resetTrail?: boolean;
+        };
+        if (parsed?.targetIdentity && parsed?.gps) {
+          void publishPresence(
+            parsed.targetIdentity,
+            parsed.gps,
+            parsed.online ?? true,
+            parsed.resetTrail ?? false,
+            true
+          );
+        }
+      } catch {
+        // Ignore malformed pending payload
+      }
+    };
+
+    flushPendingSync();
     lastPostAtRef.current = Date.now();
     void publishPresence(identity, localGpsRef.current, true, false, true);
 
     const heartbeatTimer = window.setInterval(() => {
-      if (identityRef.current) {
-        void publishPresence(identityRef.current, localGpsRef.current, true);
+      if (!identityRef.current) return;
+      flushPendingSync();
+      void publishPresence(identityRef.current, localGpsRef.current, true);
+      if (Date.now() - lastGpsFixAtRef.current >= 22_000) {
+        requestFreshGpsFix();
       }
     }, HEARTBEAT_INTERVAL_MS);
 
+    const handleResumeSync = () => {
+      if (!identityRef.current) return;
+      flushPendingSync();
+      void publishPresence(identityRef.current, localGpsRef.current, true, false, true);
+      requestFreshGpsFix();
+    };
+
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && identityRef.current) {
-        void publishPresence(identityRef.current, localGpsRef.current, true, false, true);
-        requestFreshGpsFix();
+      if (document.visibilityState === 'visible') {
+        handleResumeSync();
+      } else if (alwaysOnGpsRef.current && identityRef.current) {
+        sendOnlineKeepaliveBeacon(identityRef.current, localGpsRef.current);
       }
     };
 
     const handleOnline = () => {
-      if (identityRef.current) {
-        void publishPresence(identityRef.current, localGpsRef.current, true, false, true);
-        requestFreshGpsFix();
-      }
+      handleResumeSync();
     };
 
-    const handlePageHide = () => {
-      notifyOfflineBeacon(identityRef.current);
-      if (identityRef.current) {
-        void markRowOfflineInFirestore(safeLedgerKey, identityRef.current.rowNo);
+    const handlePageHide = (ev: PageTransitionEvent) => {
+      if (!identityRef.current) return;
+      if (alwaysOnGpsRef.current || ev.persisted) {
+        sendOnlineKeepaliveBeacon(identityRef.current, localGpsRef.current);
+        void publishPresence(identityRef.current, localGpsRef.current, true, false, true);
+        return;
       }
+      notifyOfflineBeacon(identityRef.current);
+      void markRowOfflineInFirestore(safeLedgerKey, identityRef.current.rowNo);
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleResumeSync);
+    window.addEventListener('pageshow', handleResumeSync);
     window.addEventListener('pagehide', handlePageHide);
-    window.addEventListener('beforeunload', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide as EventListener);
 
     return () => {
       if (watchId !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(watchId);
       }
+      if (permissionStatus) {
+        permissionStatus.onchange = null;
+      }
       window.clearInterval(heartbeatTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleResumeSync);
+      window.removeEventListener('pageshow', handleResumeSync);
       window.removeEventListener('pagehide', handlePageHide);
-      window.removeEventListener('beforeunload', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide as EventListener);
     };
   }, [
     identity,
+    safeLedgerKey,
     handleGeolocationError,
     handleGeolocationSuccess,
     notifyOfflineBeacon,
+    sendOnlineKeepaliveBeacon,
     publishPresence,
     requestFreshGpsFix,
   ]);
+
+  // Hold a lightweight Web Lock while Always-On GPS is active to discourage browser background tab suspension
+  useEffect(() => {
+    if (!identity || !alwaysOnGps) return;
+    const navWithLocks = navigator as Navigator & {
+      locks?: {
+        request: (
+          name: string,
+          callback: () => Promise<void>
+        ) => Promise<void>;
+      };
+    };
+    if (typeof navigator === 'undefined' || !navWithLocks.locks?.request) return;
+
+    let releaseLock: (() => void) | null = null;
+    let cancelled = false;
+
+    void navWithLocks.locks
+      .request(`diamond-gps-keepalive-${safeLedgerKey}`, () => {
+        return new Promise<void>((resolve) => {
+          if (cancelled) {
+            resolve();
+            return;
+          }
+          releaseLock = resolve;
+        });
+      })
+      .catch(() => {
+        // Ignore if locks API restricted in iframe
+      });
+
+    return () => {
+      cancelled = true;
+      releaseLock?.();
+    };
+  }, [identity, alwaysOnGps, safeLedgerKey]);
+
+  // Optional Screen Wake Lock so the phone stays awake during active GPS tracking
+  useEffect(() => {
+    if (!identity || !keepScreenAwake || !wakeLockSupported) {
+      setWakeLockActive(false);
+      return;
+    }
+
+    let sentinel: WakeLockSentinel | null = null;
+    let disposed = false;
+
+    const acquireWakeLock = async () => {
+      if (disposed || document.visibilityState !== 'visible') return;
+      try {
+        const navWake = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinel> };
+        };
+        if (!navWake.wakeLock) return;
+        const lock = await navWake.wakeLock.request('screen');
+        if (disposed) {
+          await lock.release().catch(() => {});
+          return;
+        }
+        sentinel = lock;
+        setWakeLockActive(true);
+        lock.addEventListener('release', () => {
+          if (sentinel === lock) {
+            sentinel = null;
+            setWakeLockActive(false);
+          }
+        });
+      } catch {
+        setWakeLockActive(false);
+      }
+    };
+
+    void acquireWakeLock();
+    const onVis = () => {
+      if (document.visibilityState === 'visible' && !sentinel) {
+        void acquireWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVis);
+      if (sentinel) {
+        void sentinel.release().catch(() => {});
+        sentinel = null;
+      }
+      setWakeLockActive(false);
+    };
+  }, [identity, keepScreenAwake, wakeLockSupported]);
 
   // Real-time SSE stream + fallback polling for all members' presence dots
   useEffect(() => {
@@ -943,6 +1248,12 @@ export function useGpsPresence(ledgerKey: string) {
     localGps,
     presenceByRow,
     nowMs: nowTick + serverClockOffsetMs,
+    alwaysOnGps,
+    setAlwaysOnGps,
+    keepScreenAwake,
+    wakeLockActive,
+    wakeLockSupported,
+    toggleKeepScreenAwake,
     confirmIdentity,
     resetIdentity,
     resetMyTrail,

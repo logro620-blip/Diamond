@@ -10,9 +10,11 @@ import {
   Layers,
   MapPin,
   Navigation,
+  Radio,
   RefreshCw,
   RotateCcw,
   Route,
+  Smartphone,
   UserCheck,
   Users,
   X,
@@ -50,6 +52,12 @@ interface GpsLocationModalProps {
     errorMessage: string | null;
   };
   nowMs: number;
+  alwaysOnGps: boolean;
+  onToggleAlwaysOnGps: (enabled: boolean) => void;
+  keepScreenAwake: boolean;
+  wakeLockActive: boolean;
+  wakeLockSupported: boolean;
+  onToggleKeepScreenAwake: () => void;
   onRefreshMyGps: () => void;
   onResetMyTrail?: () => void;
   onOpenIdentityConfirm: () => void;
@@ -90,6 +98,12 @@ export const GpsLocationModal: React.FC<GpsLocationModalProps> = ({
   myIdentity,
   myLocalGps,
   nowMs,
+  alwaysOnGps,
+  onToggleAlwaysOnGps,
+  keepScreenAwake,
+  wakeLockActive,
+  wakeLockSupported,
+  onToggleKeepScreenAwake,
   onRefreshMyGps,
   onResetMyTrail,
   onOpenIdentityConfirm,
@@ -839,6 +853,63 @@ export const GpsLocationModal: React.FC<GpsLocationModalProps> = ({
               )}
             </div>
           )}
+
+          {/* Background GPS & Screen Awake Controls */}
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Radio
+                  className={`w-4 h-4 shrink-0 ${
+                    alwaysOnGps ? 'text-emerald-600' : 'text-slate-400'
+                  }`}
+                />
+                <span className="text-xs font-semibold text-slate-800">
+                  Mode GPS Latar Belakang
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onToggleAlwaysOnGps(!alwaysOnGps)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                    alwaysOnGps
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      alwaysOnGps ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
+                  {alwaysOnGps ? 'GPS Selalu Aktif: ON' : 'GPS Selalu Aktif: OFF'}
+                </button>
+
+                {wakeLockSupported && (
+                  <button
+                    type="button"
+                    onClick={onToggleKeepScreenAwake}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      keepScreenAwake
+                        ? 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                    {keepScreenAwake
+                      ? wakeLockActive
+                        ? 'Layar Anti-Tidur: Aktif'
+                        : 'Layar Anti-Tidur: Siaga'
+                      : 'Tahan Layar Aktif'}
+                  </button>
+                )}
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              GPS dan status online tetap aktif saat aplikasi di-minimize atau berpindah ke aplikasi lain. Pada browser/PWA, pastikan aplikasi tetap berjalan di latar belakang (jangan ditutup paksa) dan pilih izin lokasi <strong className="text-slate-700">Selalu Izinkan</strong> di pengaturan HP.
+            </p>
+          </div>
 
           {/* Active & Known GPS Members Switcher */}
           <div className="pt-2 border-t border-slate-200 space-y-2">

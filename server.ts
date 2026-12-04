@@ -20,7 +20,7 @@ const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_BASE64_CHARS = 8 * 1024 * 1024;
 const PRIMARY_TIMEOUT_MS = 22000;
 const FALLBACK_TIMEOUT_MS = 25000;
-const PRESENCE_STALE_MS = 75_000;
+const PRESENCE_STALE_MS = 300_000;
 const PRESENCE_PERSIST_PATH = path.join(os.tmpdir(), 'diamond-gps-presence-v1.json');
 
 let cachedAiClient: { apiKey: string; client: GoogleGenAI } | null = null;
@@ -456,7 +456,9 @@ async function startServer(): Promise<void> {
             rowNo,
             name: sanitizeText(item.name, 80),
             deviceId: sanitizeText(item.deviceId, 80) || 'restored',
-            online: false, // Wait for fresh client heartbeat after server restart
+            online:
+              item.online === true &&
+              Date.now() - (Number(item.lastSeenAt) || 0) <= PRESENCE_STALE_MS,
             lat: typeof item.lat === 'number' && Number.isFinite(item.lat) ? item.lat : null,
             lng: typeof item.lng === 'number' && Number.isFinite(item.lng) ? item.lng : null,
             accuracy:

@@ -658,6 +658,12 @@ export default function App() {
     localGps,
     presenceByRow,
     nowMs: gpsNowMs,
+    alwaysOnGps,
+    setAlwaysOnGps,
+    keepScreenAwake,
+    wakeLockActive,
+    wakeLockSupported,
+    toggleKeepScreenAwake,
     confirmIdentity,
     resetMyTrail,
     requestFreshGpsFix,
@@ -3044,6 +3050,44 @@ export default function App() {
                       {gpsIdentity ? 'Ganti' : 'Konfirmasi'}
                     </button>
                   </div>
+
+                  <div className="pt-1.5 border-t border-slate-100 space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAlwaysOnGps(!alwaysOnGps)}
+                      className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
+                        alwaysOnGps
+                          ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 hover:bg-emerald-100/70'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="truncate">GPS Latar Belakang</span>
+                      <span className="font-semibold shrink-0">
+                        {alwaysOnGps ? 'Aktif' : 'Nonaktif'}
+                      </span>
+                    </button>
+
+                    {wakeLockSupported && (
+                      <button
+                        type="button"
+                        onClick={() => toggleKeepScreenAwake()}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
+                          keepScreenAwake
+                            ? 'bg-blue-50/80 border-blue-200 text-blue-800 hover:bg-blue-100/70'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="truncate">Tahan Layar Aktif</span>
+                        <span className="font-semibold shrink-0">
+                          {keepScreenAwake
+                            ? wakeLockActive
+                              ? 'Aktif'
+                              : 'Siaga'
+                            : 'Off'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Kunci / Masuk Mode Admin */}
@@ -4249,6 +4293,12 @@ export default function App() {
         myIdentity={gpsIdentity}
         myLocalGps={localGps}
         nowMs={gpsNowMs}
+        alwaysOnGps={alwaysOnGps}
+        onToggleAlwaysOnGps={setAlwaysOnGps}
+        keepScreenAwake={keepScreenAwake}
+        wakeLockActive={wakeLockActive}
+        wakeLockSupported={wakeLockSupported}
+        onToggleKeepScreenAwake={() => toggleKeepScreenAwake()}
         onRefreshMyGps={requestFreshGpsFix}
         onResetMyTrail={resetMyTrail}
         onOpenIdentityConfirm={() => setIsIdentityEditOpen(true)}
