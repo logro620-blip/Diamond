@@ -377,7 +377,11 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                 const presence = presenceByRow?.[row.rowNo];
                 const isOnline = isPresenceOnline(presence, nowMs ?? Date.now());
                 const isSelf = myRowNo === row.rowNo;
-                const displayName = member?.name?.trim() || presence?.name?.trim() || '';
+                const displayName =
+                  (isOnline && presence?.name?.trim()) ||
+                  member?.name?.trim() ||
+                  presence?.name?.trim() ||
+                  '';
 
                 return (
                   <tr

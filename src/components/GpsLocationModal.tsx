@@ -117,6 +117,7 @@ export const GpsLocationModal: React.FC<GpsLocationModalProps> = ({
   const isViewingSelf = myIdentity?.rowNo === activeTargetNo;
 
   const targetName =
+    (targetOnline && targetPresence?.name?.trim()) ||
     memberNameMap.get(activeTargetNo) ||
     targetPresence?.name?.trim() ||
     (isViewingSelf ? myIdentity?.name : '') ||
@@ -866,7 +867,10 @@ export const GpsLocationModal: React.FC<GpsLocationModalProps> = ({
                 {quickUsersList.map((rec) => {
                   const online = isPresenceOnline(rec, nowMs);
                   const selected = rec.rowNo === activeTargetNo;
-                  const label = memberNameMap.get(rec.rowNo) || rec.name;
+                  const label =
+                    (online && rec.name?.trim()) ||
+                    memberNameMap.get(rec.rowNo) ||
+                    rec.name;
                   return (
                     <button
                       key={rec.rowNo}

@@ -24,3 +24,5 @@
 10. **Client-Spoofed Timestamp / Identity**: Verified admin attempts `create(/ledgers/main/sheets/sheet-2)` with backdated `createdAt` or spoofed `updatedBy != request.auth.uid` -> Denied (`request.time` & `updatedBy == request.auth.uid`).
 11. **Immortal Field Tampering**: Verified admin attempts `update(/ledgers/main/sheets/sheet-1)` modifying `createdAt` or `ledgerId` -> Denied.
 12. **Orphaned Subcollection Write / Oversized Array**: Verified admin attempts `create(/ledgers/nonexistent/sheets/sheet-1)` without parent ledger OR sends `rows` array > 300 items -> Denied.
+13. **Oversized GPS Trail / Invalid Coordinates / Immutable Keys**: Visitor attempts `create(/gpsPresence/main__row-1)` with > 150 trail points, invalid `lat: 999`, shadow key, or tries to mutate immutable `ledgerKey`/`rowNo`/`createdAt` on update -> Denied (`isValidGpsPresence`).
+

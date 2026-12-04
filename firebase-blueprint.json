@@ -259,6 +259,109 @@
         "updatedAt",
         "updatedBy"
       ]
+    },
+    "GpsPresence": {
+      "title": "GpsPresence",
+      "description": "Real-time online presence, confirmed display name, GPS coordinates, distance, and trail per ledgerKey and rowNo.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Composite presence identifier ({ledgerKey}__row-{rowNo}) matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ledgerKey": {
+          "type": "string",
+          "description": "Target ledger or isolated store key (e.g. main or store-baru).",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rowNo": {
+          "type": "number",
+          "description": "Confirmed ledger row number (1 to 300)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Confirmed display name for the row user.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Anonymous device identifier.",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "online": {
+          "type": "boolean",
+          "description": "Whether the user is currently active online."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Current latitude (-90 to 90) or null."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Current longitude (-180 to 180) or null."
+        },
+        "accuracy": {
+          "type": "number",
+          "description": "GPS accuracy in meters or null."
+        },
+        "speedKmh": {
+          "type": "number",
+          "description": "Movement speed in km/h or null."
+        },
+        "headingDeg": {
+          "type": "number",
+          "description": "Heading in degrees (0 to 360) or null."
+        },
+        "gpsStatus": {
+          "type": "string",
+          "description": "Current browser geolocation status.",
+          "enum": ["locked", "acquiring", "denied", "unavailable"]
+        },
+        "distanceMeters": {
+          "type": "number",
+          "description": "Cumulative distance traveled in meters."
+        },
+        "trail": {
+          "type": "array",
+          "description": "Recent GPS trail points (max 150 entries)."
+        },
+        "lastSeenMs": {
+          "type": "number",
+          "description": "Client timestamp in epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when this presence record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this presence record was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ledgerKey",
+        "rowNo",
+        "name",
+        "deviceId",
+        "online",
+        "gpsStatus",
+        "distanceMeters",
+        "trail",
+        "lastSeenMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -277,6 +380,10 @@
     "/ledgers/{ledgerId}/cashbooks/{monthKey}": {
       "schema": { "$ref": "#/entities/LedgerCashbook" },
       "description": "Monthly cashbook (Buku Kas) subcollection storing NB and daily Pendapatan, Blanja, Servis, and Ket entries."
+    },
+    "/gpsPresence/{presenceId}": {
+      "schema": { "$ref": "#/entities/GpsPresence" },
+      "description": "Shared real-time GPS location, trail, and online status keyed by ledgerKey and rowNo."
     }
   }
 }

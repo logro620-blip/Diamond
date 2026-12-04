@@ -15,6 +15,7 @@ interface MembersViewProps {
   itemConfigs: ItemCodeConfig[];
   presenceByRow?: Record<number, GpsPresenceRecord>;
   nowMs?: number;
+  readOnly?: boolean;
   onSelectRowGps?: (rowNo: number) => void;
   onUpdateMember: (rowNo: number, updates: Partial<MemberProfile>) => void;
   onAddMemberRow: (afterRowNo?: number) => void;
@@ -29,6 +30,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   itemConfigs,
   presenceByRow,
   nowMs,
+  readOnly = false,
   onSelectRowGps,
   onUpdateMember,
   onAddMemberRow,
@@ -79,43 +81,45 @@ export const MembersView: React.FC<MembersViewProps> = ({
             />
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg shrink-0">
-            <span className="hidden sm:inline px-2 text-xs font-medium text-slate-500 whitespace-nowrap">
-              Tambah / Kurangi Nomor
-            </span>
-            <button
-              type="button"
-              onClick={() =>
-                setEditMode((prev) => (prev === 'add' ? 'idle' : 'add'))
-              }
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                editMode === 'add'
-                  ? 'bg-blue-700 text-white shadow-2xs'
-                  : 'text-blue-700 bg-blue-50 hover:bg-blue-100'
-              }`}
-            >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              Tambah
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setEditMode((prev) => (prev === 'remove' ? 'idle' : 'remove'))
-              }
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                editMode === 'remove'
-                  ? 'bg-red-600 text-white shadow-2xs'
-                  : 'text-red-700 bg-red-50 hover:bg-red-100'
-              }`}
-            >
-              <Minus className="w-3.5 h-3.5 shrink-0" />
-              Kurangi
-            </button>
-          </div>
+          {!readOnly && (
+            <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg shrink-0">
+              <span className="hidden sm:inline px-2 text-xs font-medium text-slate-500 whitespace-nowrap">
+                Tambah / Kurangi Nomor
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setEditMode((prev) => (prev === 'add' ? 'idle' : 'add'))
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  editMode === 'add'
+                    ? 'bg-blue-700 text-white shadow-2xs'
+                    : 'text-blue-700 bg-blue-50 hover:bg-blue-100'
+                }`}
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                Tambah
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setEditMode((prev) => (prev === 'remove' ? 'idle' : 'remove'))
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  editMode === 'remove'
+                    ? 'bg-red-600 text-white shadow-2xs'
+                    : 'text-red-700 bg-red-50 hover:bg-red-100'
+                }`}
+              >
+                <Minus className="w-3.5 h-3.5 shrink-0" />
+                Kurangi
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {editMode !== 'idle' && (
+      {!readOnly && editMode !== 'idle' && (
         <div
           className={`px-3.5 py-2 rounded-lg border text-xs flex items-center justify-between gap-3 ${
             editMode === 'add'
@@ -153,6 +157,9 @@ export const MembersView: React.FC<MembersViewProps> = ({
                 <th className="py-2.5 px-4 w-64 text-center border-r border-slate-200">
                   Nama / Identitas Baris
                 </th>
+                <th className="py-2.5 px-4 w-28 text-center border-r border-slate-200">
+                  Status GPS
+                </th>
                 <th className="py-2.5 px-4 text-center border-r border-slate-200">
                   Keterangan Tetap
                 </th>
@@ -169,12 +176,19 @@ export const MembersView: React.FC<MembersViewProps> = ({
                 const row = rowMap.get(member.rowNo);
                 const total = row ? calculateRowTotal(row, itemConfigs) : 0;
                 const remaining = row ? calculateRowRemaining(row, itemConfigs) : 0;
+                const presence = presenceByRow?.[member.rowNo];
+                const isOnline = isPresenceOnline(presence, nowMs ?? Date.now());
+                const effectiveName =
+                  (isOnline && presence?.name?.trim()) ||
+                  member.name ||
+                  presence?.name?.trim() ||
+                  '';
 
                 return (
                   <tr key={member.rowNo} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-2 px-2.5 text-center font-mono text-sm font-bold text-slate-900 tabular-nums border-r border-slate-200">
                       <div className="inline-flex items-center justify-center gap-1.5">
-                        {editMode === 'add' && (
+                        {!readOnly && editMode === 'add' && (
                           <button
                             type="button"
                             onClick={() => onAddMemberRow(member.rowNo)}
@@ -185,7 +199,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                             <Plus className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {editMode === 'remove' && sortedMembers.length > 1 && (
+                        {!readOnly && editMode === 'remove' && sortedMembers.length > 1 && (
                           <button
                             type="button"
                             onClick={() => onRemoveMemberRow(member.rowNo)}
@@ -204,9 +218,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                         >
                           <span
                             className={`w-2 h-2 rounded-full shrink-0 ${
-                              isPresenceOnline(presenceByRow?.[member.rowNo], nowMs ?? Date.now())
-                                ? 'bg-emerald-500'
-                                : 'bg-red-500'
+                              isOnline ? 'bg-emerald-500' : 'bg-red-500'
                             }`}
                           />
                           <span>#{member.rowNo}</span>
@@ -214,26 +226,56 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       </div>
                     </td>
                     <td className="p-1 border-r border-slate-200">
-                      <input
-                        type="text"
-                        value={member.name}
-                        placeholder={`Pelanggan / Baris ${member.rowNo}`}
-                        onChange={(e) =>
-                          onUpdateMember(member.rowNo, { name: e.target.value })
-                        }
-                        className="w-full px-3 py-1.5 text-center text-sm bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none"
-                      />
+                      {readOnly ? (
+                        <div className="px-3 py-1.5 text-center text-sm font-medium text-slate-800">
+                          {effectiveName || <span className="text-slate-400">Baris {member.rowNo}</span>}
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          value={effectiveName}
+                          placeholder={`Pelanggan / Baris ${member.rowNo}`}
+                          onChange={(e) =>
+                            onUpdateMember(member.rowNo, { name: e.target.value })
+                          }
+                          className="w-full px-3 py-1.5 text-center text-sm bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none"
+                        />
+                      )}
+                    </td>
+                    <td className="py-2 px-2.5 text-center border-r border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => onSelectRowGps?.(member.rowNo)}
+                        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-semibold border cursor-pointer transition-colors ${
+                          isOnline
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                            : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            isOnline ? 'bg-emerald-500' : 'bg-red-500'
+                          }`}
+                        />
+                        {isOnline ? 'Online' : 'Offline'}
+                      </button>
                     </td>
                     <td className="p-1 border-r border-slate-200">
-                      <input
-                        type="text"
-                        value={member.note ?? ''}
-                        placeholder="Catatan opsional (mis. kamar, lapak, no HP)"
-                        onChange={(e) =>
-                          onUpdateMember(member.rowNo, { note: e.target.value })
-                        }
-                        className="w-full px-3 py-1.5 text-center text-sm text-slate-600 bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none"
-                      />
+                      {readOnly ? (
+                        <div className="px-3 py-1.5 text-center text-sm text-slate-500">
+                          {member.note || '-'}
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          value={member.note ?? ''}
+                          placeholder="Catatan opsional (mis. kamar, lapak, no HP)"
+                          onChange={(e) =>
+                            onUpdateMember(member.rowNo, { note: e.target.value })
+                          }
+                          className="w-full px-3 py-1.5 text-center text-sm text-slate-600 bg-transparent rounded border border-transparent hover:border-slate-200 focus:bg-white focus:border-blue-600 focus:outline-none"
+                        />
+                      )}
                     </td>
                     <td className="py-2 px-4 text-center font-mono text-[13px] tabular-nums text-slate-700 border-r border-slate-200">
                       {total > 0 ? formatRupiah(total) : '-'}
@@ -258,7 +300,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
           </table>
         </div>
 
-        {editMode === 'add' && (
+        {!readOnly && editMode === 'add' && (
           <div className="p-2.5 bg-slate-50 border-t border-slate-200 flex justify-center">
             <button
               type="button"

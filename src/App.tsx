@@ -46,6 +46,7 @@ import {
 import {
   ActiveTab,
   CashbookMonth,
+  GpsPresenceRecord,
   ItemCodeConfig,
   LedgerRow,
   LedgerSheet,
@@ -1697,13 +1698,32 @@ export default function App() {
     });
   }, [state.sheets]);
 
+  const effectiveMembers = useMemo(() => {
+    const map = new Map<number, MemberProfile>();
+    for (const m of state.members) {
+      map.set(m.rowNo, { ...m });
+    }
+    for (const rec of Object.values(presenceByRow) as GpsPresenceRecord[]) {
+      const confirmedName = rec.name?.trim();
+      if (!confirmedName) continue;
+      const existing = map.get(rec.rowNo);
+      const onlineNow = isPresenceOnline(rec, gpsNowMs);
+      if (!existing) {
+        map.set(rec.rowNo, { rowNo: rec.rowNo, name: confirmedName });
+      } else if (onlineNow || !existing.name.trim()) {
+        map.set(rec.rowNo, { ...existing, name: confirmedName });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.rowNo - b.rowNo);
+  }, [state.members, presenceByRow, gpsNowMs]);
+
   const memberNameMap = useMemo(() => {
     const map = new Map<number, string>();
-    for (const m of state.members) {
+    for (const m of effectiveMembers) {
       if (m.name) map.set(m.rowNo, m.name.toLowerCase());
     }
     return map;
-  }, [state.members]);
+  }, [effectiveMembers]);
 
   const filteredRows = useMemo(() => {
     if (!activeSheet) return [];
@@ -2730,14 +2750,19 @@ export default function App() {
     id: ActiveTab;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
-  }> = [
-    { id: 'ledger', label: 'Buku Kas Harian', icon: BookOpen },
-    { id: 'cashbook', label: 'Buku Kas Bulanan', icon: BookText },
-    { id: 'payment', label: 'Pembayaran QRIS / Cash', icon: QrCode },
-    { id: 'members', label: 'Daftar Nomor', icon: Users },
-    { id: 'codes', label: 'Kode & Harga', icon: SlidersHorizontal },
-    { id: 'recap', label: 'Rekap Bulanan', icon: History },
-  ];
+  }> = isAdmin
+    ? [
+        { id: 'ledger', label: 'Buku Kas Harian', icon: BookOpen },
+        { id: 'cashbook', label: 'Buku Kas Bulanan', icon: BookText },
+        { id: 'payment', label: 'Pembayaran QRIS / Cash', icon: QrCode },
+        { id: 'members', label: 'Daftar Nomor', icon: Users },
+        { id: 'codes', label: 'Kode & Harga', icon: SlidersHorizontal },
+        { id: 'recap', label: 'Rekap Bulanan', icon: History },
+      ]
+    : [
+        { id: 'ledger', label: 'Buku Kas Harian', icon: BookOpen },
+        { id: 'members', label: 'Daftar Nomor & GPS', icon: Users },
+      ];
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full">
@@ -2815,8 +2840,9 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-3 space-y-2 border-b border-slate-200">
-          <div className="flex items-center justify-between px-2 pt-1">
+        {isAdmin && (
+          <div className="p-3 space-y-2 border-b border-slate-200">
+            <div className="flex items-center justify-between px-2 pt-1">
             <span className="text-xs font-medium text-slate-500">Halaman Tersimpan</span>
             <button
               type="button"
@@ -2906,7 +2932,8 @@ export default function App() {
               );
             })}
           </div>
-        </div>
+          </div>
+        )}
 
         <div className="p-3">
           <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
@@ -3019,15 +3046,29 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Kunci Mode Admin */}
-                <button
-                  type="button"
-                  onClick={handleAdminLogout}
-                  className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50/80 border border-red-200/80 hover:bg-red-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                  Kunci Mode Admin
-                </button>
+                {/* Kunci / Masuk Mode Admin */}
+                {isAdmin ? (
+                  <button
+                    type="button"
+                    onClick={handleAdminLogout}
+                    className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50/80 border border-red-200/80 hover:bg-red-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    Kunci Mode Admin
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileSidebarOpen(false);
+                      openAdminModal();
+                    }}
+                    className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50/80 border border-red-200/80 hover:bg-red-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    Masuk Mode Admin
+                  </button>
+                )}
 
                 {/* Bagikan / Tautan Toko */}
                 <button
@@ -3056,13 +3097,17 @@ export default function App() {
     </div>
   );
 
-  const effectiveTab: ActiveTab = isAdmin ? activeTab : 'ledger';
+  const effectiveTab: ActiveTab = isAdmin
+    ? activeTab
+    : activeTab === 'members'
+    ? 'members'
+    : 'ledger';
 
   return (
     <div
       className="min-h-screen flex bg-slate-50 text-slate-900"
       onTouchStart={(e) => {
-        if (!isAdmin || isMobileSidebarOpen) return;
+        if (isMobileSidebarOpen) return;
         const touch = e.touches[0];
         if (touch && touch.clientX <= 28) {
           edgeSwipeStartRef.current = { x: touch.clientX, y: touch.clientY };
@@ -3073,7 +3118,7 @@ export default function App() {
       onTouchEnd={(e) => {
         const start = edgeSwipeStartRef.current;
         edgeSwipeStartRef.current = null;
-        if (!start || !isAdmin) return;
+        if (!start) return;
         const touch = e.changedTouches[0];
         if (!touch) return;
         const dx = touch.clientX - start.x;
@@ -3083,79 +3128,65 @@ export default function App() {
         }
       }}
     >
-      {/* Desktop Sidebar (Admin only) */}
-      {isAdmin && (
-        <aside className="no-print hidden lg:block w-64 shrink-0 bg-slate-50 border-r border-slate-200">
-          <div className="sticky top-0 h-screen">{renderSidebarContent()}</div>
-        </aside>
-      )}
+      {/* Desktop Sidebar */}
+      <aside className="no-print hidden lg:block w-64 shrink-0 bg-slate-50 border-r border-slate-200">
+        <div className="sticky top-0 h-screen">{renderSidebarContent()}</div>
+      </aside>
 
-      {/* Mobile Sidebar Slide Drawer (Admin only) */}
-      {isAdmin && (
+      {/* Mobile Sidebar Slide Drawer */}
+      <div
+        className={`no-print fixed inset-0 z-40 lg:hidden flex transition-opacity duration-200 ${
+          isMobileSidebarOpen
+            ? 'opacity-100 pointer-events-auto'
+            : 'opacity-0 pointer-events-none'
+        }`}
+        aria-hidden={!isMobileSidebarOpen}
+      >
         <div
-          className={`no-print fixed inset-0 z-40 lg:hidden flex transition-opacity duration-200 ${
-            isMobileSidebarOpen
-              ? 'opacity-100 pointer-events-auto'
-              : 'opacity-0 pointer-events-none'
+          className="fixed inset-0 bg-slate-900/40"
+          onClick={() => setIsMobileSidebarOpen(false)}
+        />
+        <aside
+          onTouchStart={(e) => {
+            sidebarTouchStartXRef.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            const startX = sidebarTouchStartXRef.current;
+            const endX = e.changedTouches[0]?.clientX ?? null;
+            sidebarTouchStartXRef.current = null;
+            if (startX !== null && endX !== null && startX - endX > 48) {
+              setIsMobileSidebarOpen(false);
+            }
+          }}
+          className={`relative z-10 w-64 max-w-[80vw] bg-slate-50 border-r border-slate-200 h-full transition-transform duration-200 ease-out ${
+            isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
-          aria-hidden={!isMobileSidebarOpen}
         >
-          <div
-            className="fixed inset-0 bg-slate-900/40"
-            onClick={() => setIsMobileSidebarOpen(false)}
-          />
-          <aside
-            onTouchStart={(e) => {
-              sidebarTouchStartXRef.current = e.touches[0]?.clientX ?? null;
-            }}
-            onTouchEnd={(e) => {
-              const startX = sidebarTouchStartXRef.current;
-              const endX = e.changedTouches[0]?.clientX ?? null;
-              sidebarTouchStartXRef.current = null;
-              if (startX !== null && endX !== null && startX - endX > 48) {
-                setIsMobileSidebarOpen(false);
-              }
-            }}
-            className={`relative z-10 w-64 max-w-[80vw] bg-slate-50 border-r border-slate-200 h-full transition-transform duration-200 ease-out ${
-              isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full'
-            }`}
-          >
-            {renderSidebarContent()}
-          </aside>
-        </div>
-      )}
+          {renderSidebarContent()}
+        </aside>
+      </div>
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar Contract */}
         <header className="no-print h-14 bg-white border-b border-slate-200 border-t-2 border-t-red-600 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setIsMobileSidebarOpen(true)}
-                className="lg:hidden inline-flex items-center gap-1.5 p-1 pr-2 -ml-1.5 rounded-lg hover:bg-blue-50 active:scale-95 transition-all cursor-pointer shrink-0 border border-transparent hover:border-blue-100"
-                aria-label="Buka menu dan pengaturan"
-                title="Buka menu & pengaturan"
-              >
-                <Menu className="w-4 h-4 text-slate-600 shrink-0" />
-                <img
-                  src="/assets/aistudio/images_a0da85b8.jpg"
-                  alt="Menu DIAMOND"
-                  referrerPolicy="no-referrer"
-                  className="w-8 h-8 rounded-lg object-cover border border-blue-200"
-                />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setIsMobileSidebarOpen(true)}
+              className="lg:hidden inline-flex items-center gap-1.5 p-1 pr-2 -ml-1.5 rounded-lg hover:bg-blue-50 active:scale-95 transition-all cursor-pointer shrink-0 border border-transparent hover:border-blue-100"
+              aria-label="Buka menu dan pengaturan"
+              title="Buka menu & pengaturan"
+            >
+              <Menu className="w-4 h-4 text-slate-600 shrink-0" />
+              <img
+                src="/assets/aistudio/images_a0da85b8.jpg"
+                alt="Menu DIAMOND"
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 rounded-lg object-cover border border-blue-200"
+              />
+            </button>
             <div className="flex items-center gap-2 text-sm min-w-0 truncate">
-              {!isAdmin && (
-                <img
-                  src="/assets/aistudio/images_a0da85b8.jpg"
-                  alt="Logo DIAMOND"
-                  referrerPolicy="no-referrer"
-                  className="w-6 h-6 rounded object-cover shrink-0 border border-blue-200"
-                />
-              )}
               <span className="font-bold tracking-tight text-blue-900 whitespace-nowrap">
                 DIAMOND
               </span>
@@ -3537,7 +3568,7 @@ export default function App() {
               <LedgerGrid
                 rows={filteredRows}
                 itemConfigs={state.itemConfigs}
-                members={state.members}
+                members={effectiveMembers}
                 monthlyTotals={activeMonthTotals}
                 esCreamStock={activeSheet.esCreamStock ?? (IS_ISOLATED_STORE ? 0 : DEFAULT_ES_CREAM_STOCK)}
                 totalEsCreamOut={activeSheet.rows.reduce((sum, r) => {
@@ -3761,7 +3792,7 @@ export default function App() {
           {isAdmin && effectiveTab === 'cashbook' && (
             <CashbookView
               sheets={state.sheets}
-              members={state.members}
+              members={effectiveMembers}
               cashbooks={state.cashbooks ?? {}}
               selectedMonthKey={selectedCashbookMonth}
               onChangeMonthKey={setSelectedCashbookMonth}
@@ -3777,20 +3808,21 @@ export default function App() {
             <PaymentMenuView
               activeSheet={activeSheet}
               itemConfigs={state.itemConfigs}
-              members={state.members}
+              members={effectiveMembers}
               qrisConfig={state.qrisConfig ?? DEFAULT_QRIS_CONFIG}
               onUpdateRow={handleUpdateRow}
               onUpdateQrisConfig={handleUpdateQrisConfig}
             />
           )}
 
-          {isAdmin && effectiveTab === 'members' && (
+          {effectiveTab === 'members' && (
             <MembersView
-              members={state.members}
+              members={effectiveMembers}
               activeSheet={activeSheet}
               itemConfigs={state.itemConfigs}
               presenceByRow={presenceByRow}
               nowMs={gpsNowMs}
+              readOnly={!isAdmin}
               onSelectRowGps={(rowNo) => setGpsTargetRowNo(rowNo)}
               onUpdateMember={handleUpdateMember}
               onAddMemberRow={handleAddRow}
@@ -4180,7 +4212,7 @@ export default function App() {
           isOpen={isCameraScanOpen}
           onClose={() => setIsCameraScanOpen(false)}
           itemConfigs={state.itemConfigs}
-          members={state.members}
+          members={effectiveMembers}
           sheetRows={activeSheet.rows}
           cloudSyncNotice={
             !IS_ISOLATED_STORE && !canWriteCloud && remoteConfig
@@ -4193,7 +4225,7 @@ export default function App() {
 
       <IdentityConfirmModal
         isOpen={needsIdentityConfirmation || isIdentityEditOpen}
-        members={state.members}
+        members={effectiveMembers}
         rowNumbers={activeSheetRowNumbers}
         currentIdentity={gpsIdentity}
         presenceByRow={presenceByRow}
@@ -4212,7 +4244,7 @@ export default function App() {
         targetRowNo={gpsTargetRowNo}
         onSelectTargetRow={(rowNo) => setGpsTargetRowNo(rowNo)}
         onClose={() => setGpsTargetRowNo(null)}
-        members={state.members}
+        members={effectiveMembers}
         presenceByRow={presenceByRow}
         myIdentity={gpsIdentity}
         myLocalGps={localGps}

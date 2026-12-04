@@ -265,6 +265,74 @@ service cloud.firestore {
         data.updatedBy == request.auth.uid;
     }
 
+    function isValidTrailList(trail) {
+      return trail is list &&
+        trail.size() <= 150 &&
+        (trail.size() == 0 || trail[0] is map);
+    }
+
+    function isValidGpsPresence(data) {
+      return data.keys().hasAll([
+          'id',
+          'ledgerKey',
+          'rowNo',
+          'name',
+          'deviceId',
+          'online',
+          'gpsStatus',
+          'distanceMeters',
+          'trail',
+          'lastSeenMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ledgerKey',
+          'rowNo',
+          'name',
+          'deviceId',
+          'online',
+          'lat',
+          'lng',
+          'accuracy',
+          'speedKmh',
+          'headingDeg',
+          'gpsStatus',
+          'distanceMeters',
+          'trail',
+          'lastSeenMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ledgerKey) &&
+        data.ledgerKey.size() <= 64 &&
+        data.rowNo is int &&
+        data.rowNo >= 1 &&
+        data.rowNo <= 300 &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 80 &&
+        isValidId(data.deviceId) &&
+        data.deviceId.size() <= 80 &&
+        data.online is bool &&
+        (!('lat' in data) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
+        (!('lng' in data) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+        (!('accuracy' in data) || data.accuracy == null || (data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100000)) &&
+        (!('speedKmh' in data) || data.speedKmh == null || (data.speedKmh is number && data.speedKmh >= 0 && data.speedKmh <= 400)) &&
+        (!('headingDeg' in data) || data.headingDeg == null || (data.headingDeg is number && data.headingDeg >= 0 && data.headingDeg <= 360)) &&
+        data.gpsStatus in ['locked', 'acquiring', 'denied', 'unavailable'] &&
+        data.distanceMeters is number &&
+        data.distanceMeters >= 0 &&
+        data.distanceMeters <= 5000000 &&
+        isValidTrailList(data.trail) &&
+        data.lastSeenMs is int &&
+        data.lastSeenMs > 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
     // --- Collection: /ledgerAccess/{uid} ---
     match /ledgerAccess/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAuthorizedWriter());
@@ -404,6 +472,41 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/ledgers/$(ledgerId)) &&
           isAuthorizedWriter();
       }
+    }
+
+    // --- Collection: /gpsPresence/{presenceId} ---
+    // Shared real-time GPS & online presence per ledgerKey + rowNo (publicly readable & writable by confirmed row users without admin login)
+    match /gpsPresence/{presenceId} {
+      allow get: if isValidId(presenceId);
+      allow list: if resource.data.ledgerKey is string &&
+        resource.data.ledgerKey.size() >= 1 &&
+        resource.data.ledgerKey.size() <= 64;
+      allow create: if isValidId(presenceId) &&
+        isValidGpsPresence(incoming()) &&
+        incoming().id == presenceId &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(presenceId) &&
+        isValidGpsPresence(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ledgerKey == existing().ledgerKey &&
+        incoming().rowNo == existing().rowNo &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'deviceId',
+          'online',
+          'lat',
+          'lng',
+          'accuracy',
+          'speedKmh',
+          'headingDeg',
+          'gpsStatus',
+          'distanceMeters',
+          'trail',
+          'lastSeenMs',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(presenceId) && isAuthorizedWriter();
     }
   }
 }

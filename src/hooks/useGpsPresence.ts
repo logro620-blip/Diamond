@@ -5,6 +5,11 @@ import {
   GpsPresenceRecord,
   GpsTrailPoint,
 } from '../types/ledger';
+import {
+  markRowOfflineInFirestore,
+  publishGpsPresenceToFirestore,
+  subscribeGpsPresence,
+} from '../lib/gpsFirestore';
 
 export const PRESENCE_STALE_MS = 75_000;
 const HEARTBEAT_INTERVAL_MS = 20_000;
@@ -255,6 +260,7 @@ export function useGpsPresence(ledgerKey: string) {
   }, [safeLedgerKey]);
 
   const [remoteRecords, setRemoteRecords] = useState<Record<number, GpsPresenceRecord>>({});
+  const [firestoreRecords, setFirestoreRecords] = useState<Record<number, GpsPresenceRecord>>({});
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState<number>(0);
   const [localGps, setLocalGps] = useState<LocalGpsState>(() => ({
@@ -280,6 +286,7 @@ export function useGpsPresence(ledgerKey: string) {
   const distanceMetersRef = useRef<number>(initialTrail.distanceMeters);
 
   const lastPostAtRef = useRef<number>(0);
+  const lastFirestorePostAtRef = useRef<number>(0);
   const clockOffsetRef = useRef<number>(0);
   clockOffsetRef.current = serverClockOffsetMs;
 
@@ -309,11 +316,39 @@ export function useGpsPresence(ledgerKey: string) {
       targetIdentity: ConfirmedUserIdentity,
       gps: LocalGpsState,
       online: boolean = true,
-      resetTrail: boolean = false
+      resetTrail: boolean = false,
+      forceFirestore: boolean = false
     ) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return;
       }
+
+      const nowLocal = Date.now();
+      const shouldPushFirestore =
+        forceFirestore ||
+        !online ||
+        resetTrail ||
+        nowLocal - lastFirestorePostAtRef.current >= 5_000;
+
+      if (shouldPushFirestore) {
+        lastFirestorePostAtRef.current = nowLocal;
+        void publishGpsPresenceToFirestore({
+          ledgerKey: safeLedgerKey,
+          rowNo: targetIdentity.rowNo,
+          name: targetIdentity.name,
+          deviceId: targetIdentity.deviceId,
+          online,
+          lat: gps.lat,
+          lng: gps.lng,
+          accuracy: gps.accuracy,
+          speedKmh: gps.speedKmh,
+          headingDeg: gps.headingDeg,
+          gpsStatus: gps.gpsStatus,
+          distanceMeters: gps.distanceMeters,
+          trail: resetTrail ? [] : gps.trail,
+        });
+      }
+
       try {
         const res = await fetch('/api/presence', {
           method: 'POST',
@@ -453,13 +488,14 @@ export function useGpsPresence(ledgerKey: string) {
         updatedAt: now,
         errorMessage: null,
       };
+      const hadFirstFix = localGpsRef.current.lat === null;
       setLocalGps(nextGps);
       localGpsRef.current = nextGps;
 
-      const minPostIntervalMs = trailChanged ? 2500 : 4000;
-      if (activeIdentity && now - lastPostAtRef.current >= minPostIntervalMs) {
+      const minPostIntervalMs = trailChanged || hadFirstFix ? 2000 : 4000;
+      if (activeIdentity && (hadFirstFix || now - lastPostAtRef.current >= minPostIntervalMs)) {
         lastPostAtRef.current = now;
-        void publishPresence(activeIdentity, nextGps, true);
+        void publishPresence(activeIdentity, nextGps, true, false, hadFirstFix);
       }
     },
     [publishPresence, safeLedgerKey]
@@ -486,7 +522,7 @@ export function useGpsPresence(ledgerKey: string) {
 
       const activeIdentity = identityRef.current;
       if (activeIdentity && denied) {
-        void publishPresence(activeIdentity, next, true);
+        void publishPresence(activeIdentity, next, true, false, true);
       }
     },
     [publishPresence]
@@ -529,7 +565,8 @@ export function useGpsPresence(ledgerKey: string) {
       const switchedRow = prevIdentity !== null && prevIdentity.rowNo !== rowNo;
       if (switchedRow && prevIdentity) {
         notifyOfflineBeacon(prevIdentity);
-        setRemoteRecords((prev) => {
+        void markRowOfflineInFirestore(safeLedgerKey, prevIdentity.rowNo);
+        const markOffline = (prev: Record<number, GpsPresenceRecord>) => {
           const oldRec = prev[prevIdentity.rowNo];
           if (!oldRec) return prev;
           return {
@@ -540,7 +577,9 @@ export function useGpsPresence(ledgerKey: string) {
               lastSeenAt: Date.now() + clockOffsetRef.current,
             },
           };
-        });
+        };
+        setRemoteRecords(markOffline);
+        setFirestoreRecords(markOffline);
       }
 
       const nextIdentity: ConfirmedUserIdentity = {
@@ -596,7 +635,7 @@ export function useGpsPresence(ledgerKey: string) {
       setIdentity(nextIdentity);
       identityRef.current = nextIdentity;
       lastPostAtRef.current = Date.now();
-      void publishPresence(nextIdentity, updatedGps, true);
+      void publishPresence(nextIdentity, updatedGps, true, false, true);
       requestFreshGpsFix();
     },
     [notifyOfflineBeacon, publishPresence, requestFreshGpsFix, safeLedgerKey]
@@ -632,7 +671,7 @@ export function useGpsPresence(ledgerKey: string) {
     if (activeIdentity) {
       lastPostAtRef.current = Date.now();
       // Send resetTrail: true first so server resets old trail, or send seeded start cleanly
-      void publishPresence(activeIdentity, { ...nextGps, trail: [] }, true, true);
+      void publishPresence(activeIdentity, { ...nextGps, trail: [] }, true, true, true);
     }
   }, [publishPresence, safeLedgerKey]);
 
@@ -686,7 +725,7 @@ export function useGpsPresence(ledgerKey: string) {
     }
 
     lastPostAtRef.current = Date.now();
-    void publishPresence(identity, localGpsRef.current, true);
+    void publishPresence(identity, localGpsRef.current, true, false, true);
 
     const heartbeatTimer = window.setInterval(() => {
       if (identityRef.current) {
@@ -696,20 +735,23 @@ export function useGpsPresence(ledgerKey: string) {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && identityRef.current) {
-        void publishPresence(identityRef.current, localGpsRef.current, true);
+        void publishPresence(identityRef.current, localGpsRef.current, true, false, true);
         requestFreshGpsFix();
       }
     };
 
     const handleOnline = () => {
       if (identityRef.current) {
-        void publishPresence(identityRef.current, localGpsRef.current, true);
+        void publishPresence(identityRef.current, localGpsRef.current, true, false, true);
         requestFreshGpsFix();
       }
     };
 
     const handlePageHide = () => {
       notifyOfflineBeacon(identityRef.current);
+      if (identityRef.current) {
+        void markRowOfflineInFirestore(safeLedgerKey, identityRef.current.rowNo);
+      }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -836,10 +878,44 @@ export function useGpsPresence(ledgerKey: string) {
     };
   }, [safeLedgerKey]);
 
+  // Real-time Firestore listener for cross-device / cross-instance GPS presence
+  useEffect(() => {
+    const unsub = subscribeGpsPresence(safeLedgerKey, (recordsMap, serverDelta) => {
+      if (typeof serverDelta === 'number' && Number.isFinite(serverDelta)) {
+        setServerClockOffsetMs(serverDelta);
+      }
+      setFirestoreRecords(recordsMap);
+    });
+    return () => unsub();
+  }, [safeLedgerKey]);
+
   const presenceByRow = useMemo(() => {
-    const merged: Record<number, GpsPresenceRecord> = { ...remoteRecords };
+    const merged: Record<number, GpsPresenceRecord> = {};
+    const allRowNos = new Set<number>([
+      ...Object.keys(remoteRecords).map(Number),
+      ...Object.keys(firestoreRecords).map(Number),
+    ]);
+
+    for (const rowNo of allRowNos) {
+      if (!Number.isInteger(rowNo)) continue;
+      const apiRec = remoteRecords[rowNo];
+      const fsRec = firestoreRecords[rowNo];
+      if (apiRec && !fsRec) {
+        merged[rowNo] = apiRec;
+      } else if (fsRec && !apiRec) {
+        merged[rowNo] = fsRec;
+      } else if (apiRec && fsRec) {
+        const fsHasMoreTrail = fsRec.trail.length > apiRec.trail.length;
+        const newerIsFs =
+          fsRec.lastSeenAt > apiRec.lastSeenAt + 1500 ||
+          (Math.abs(fsRec.lastSeenAt - apiRec.lastSeenAt) <= 1500 &&
+            (fsRec.lat !== null && apiRec.lat === null ? true : fsHasMoreTrail));
+        merged[rowNo] = newerIsFs ? fsRec : apiRec;
+      }
+    }
+
     if (identity) {
-      const remoteSelf = remoteRecords[identity.rowNo];
+      const remoteSelf = merged[identity.rowNo];
       const serverNow = Date.now() + serverClockOffsetMs;
       merged[identity.rowNo] = {
         rowNo: identity.rowNo,
@@ -859,7 +935,7 @@ export function useGpsPresence(ledgerKey: string) {
       };
     }
     return merged;
-  }, [identity, localGps, remoteRecords, serverClockOffsetMs]);
+  }, [identity, localGps, remoteRecords, firestoreRecords, serverClockOffsetMs]);
 
   return {
     identity,
