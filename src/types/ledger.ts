@@ -66,5 +66,5 @@ export interface LedgerState {
   cashbooks?: Record<string, CashbookMonth>;
 }
 
-export type ActiveTab = 'ledger' | 'cashbook' | 'payment' | 'members' | 'codes' | 'recap';
+export type ActiveTab = 'ledger' | 'cashbook' | 'payment' | 'members' | 'codes' | 'recap' | 'gowes';
 export type RowFilter = 'all' | 'active' | 'paid' | 'unpaid';
