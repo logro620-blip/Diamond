@@ -22,6 +22,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const appDisplayName = isIsolatedStore ? storeName?.trim() || 'Toko Baru' : 'DIAMOND';
 
   if (isInstalled) {
+    if (variant === 'sidebar') {
+      return (
+        <div className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg whitespace-nowrap">
+          <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          Aplikasi Sudah Terinstal
+        </div>
+      );
+    }
     return null;
   }
 

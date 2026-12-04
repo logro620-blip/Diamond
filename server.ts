@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -19,6 +20,8 @@ const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_BASE64_CHARS = 8 * 1024 * 1024;
 const PRIMARY_TIMEOUT_MS = 22000;
 const FALLBACK_TIMEOUT_MS = 25000;
+const PRESENCE_STALE_MS = 75_000;
+const PRESENCE_PERSIST_PATH = path.join(os.tmpdir(), 'diamond-gps-presence-v1.json');
 
 let cachedAiClient: { apiKey: string; client: GoogleGenAI } | null = null;
 
@@ -330,6 +333,447 @@ async function startServer(): Promise<void> {
   });
 
   app.use('/api', express.json({ limit: '10mb' }));
+  app.use('/api/presence', express.text({ type: 'text/plain', limit: '32kb' }));
+
+  interface ServerTrailPoint {
+    lat: number;
+    lng: number;
+    t: number;
+  }
+
+  interface ServerPresenceRecord {
+    rowNo: number;
+    name: string;
+    deviceId: string;
+    online: boolean;
+    lat: number | null;
+    lng: number | null;
+    accuracy: number | null;
+    speedKmh: number | null;
+    headingDeg: number | null;
+    gpsStatus: 'locked' | 'acquiring' | 'denied' | 'unavailable';
+    distanceMeters: number;
+    trail: ServerTrailPoint[];
+    updatedAt: number;
+    lastSeenAt: number;
+  }
+
+  const sanitizeTrailList = (raw: unknown): ServerTrailPoint[] => {
+    if (!Array.isArray(raw)) return [];
+    const cleaned: ServerTrailPoint[] = [];
+    for (const item of raw.slice(-600)) {
+      if (!item || typeof item !== 'object') continue;
+      const pt = item as Record<string, unknown>;
+      const lat = Number(pt.lat);
+      const lng = Number(pt.lng);
+      const t = Number(pt.t);
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        continue;
+      }
+      cleaned.push({
+        lat: Number(lat.toFixed(7)),
+        lng: Number(lng.toFixed(7)),
+        t: Number.isFinite(t) && t > 0 ? Math.round(t) : Date.now(),
+      });
+    }
+    return cleaned;
+  };
+
+  const serverHaversineMeters = (
+    lat1: number,
+    lng1: number,
+    lat2: number,
+    lng2: number
+  ): number => {
+    const R = 6371000;
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) *
+        Math.cos(toRad(lat2)) *
+        Math.sin(dLng / 2) *
+        Math.sin(dLng / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  };
+
+  const presenceByLedger = new Map<string, Map<number, ServerPresenceRecord>>();
+  const presenceSseClients = new Map<string, Set<Response>>();
+  let presencePersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const sanitizeLedgerKey = (raw: unknown): string => {
+    const cleaned =
+      typeof raw === 'string'
+        ? raw
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .slice(0, 64)
+        : '';
+    return cleaned || 'main';
+  };
+
+  const normalizePresenceBody = (req: Request): Record<string, unknown> => {
+    if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+      return req.body as Record<string, unknown>;
+    }
+    if (typeof req.body === 'string' && req.body.trim()) {
+      try {
+        const parsed = JSON.parse(req.body) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Ignore malformed beacon JSON
+      }
+    }
+    return {};
+  };
+
+  const loadPersistedPresence = () => {
+    try {
+      if (!fs.existsSync(PRESENCE_PERSIST_PATH)) return;
+      const raw = fs.readFileSync(PRESENCE_PERSIST_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Record<string, ServerPresenceRecord[]>;
+      if (!parsed || typeof parsed !== 'object') return;
+      for (const [ledgerKey, list] of Object.entries(parsed)) {
+        if (!Array.isArray(list)) continue;
+        const safeKey = sanitizeLedgerKey(ledgerKey);
+        const rowMap = new Map<number, ServerPresenceRecord>();
+        for (const item of list) {
+          if (!item || typeof item !== 'object') continue;
+          const rowNo = Number(item.rowNo);
+          if (!Number.isInteger(rowNo) || rowNo < 1 || rowNo > 300) continue;
+          rowMap.set(rowNo, {
+            rowNo,
+            name: sanitizeText(item.name, 80),
+            deviceId: sanitizeText(item.deviceId, 80) || 'restored',
+            online: false, // Wait for fresh client heartbeat after server restart
+            lat: typeof item.lat === 'number' && Number.isFinite(item.lat) ? item.lat : null,
+            lng: typeof item.lng === 'number' && Number.isFinite(item.lng) ? item.lng : null,
+            accuracy:
+              typeof item.accuracy === 'number' && Number.isFinite(item.accuracy)
+                ? item.accuracy
+                : null,
+            speedKmh:
+              typeof item.speedKmh === 'number' && Number.isFinite(item.speedKmh)
+                ? item.speedKmh
+                : null,
+            headingDeg:
+              typeof item.headingDeg === 'number' && Number.isFinite(item.headingDeg)
+                ? item.headingDeg
+                : null,
+            gpsStatus:
+              item.gpsStatus === 'locked' ||
+              item.gpsStatus === 'denied' ||
+              item.gpsStatus === 'unavailable'
+                ? item.gpsStatus
+                : 'acquiring',
+            distanceMeters:
+              typeof item.distanceMeters === 'number' &&
+              Number.isFinite(item.distanceMeters) &&
+              item.distanceMeters >= 0
+                ? Math.min(5_000_000, Math.round(item.distanceMeters * 10) / 10)
+                : 0,
+            trail: sanitizeTrailList(item.trail),
+            updatedAt: Number(item.updatedAt) || Date.now(),
+            lastSeenAt: Number(item.lastSeenAt) || Date.now(),
+          });
+        }
+        if (rowMap.size > 0) {
+          presenceByLedger.set(safeKey, rowMap);
+        }
+      }
+    } catch {
+      // Ignore corrupt tmp cache
+    }
+  };
+
+  const schedulePersistPresence = () => {
+    if (presencePersistTimer) return;
+    presencePersistTimer = setTimeout(() => {
+      presencePersistTimer = null;
+      try {
+        const snapshot: Record<string, ServerPresenceRecord[]> = {};
+        for (const [key, rowMap] of presenceByLedger.entries()) {
+          snapshot[key] = Array.from(rowMap.values());
+        }
+        fs.writeFileSync(PRESENCE_PERSIST_PATH, JSON.stringify(snapshot), 'utf8');
+      } catch {
+        // Ignore tmp write errors
+      }
+    }, 1500);
+  };
+
+  const getLedgerPresenceList = (ledgerKey: string): ServerPresenceRecord[] => {
+    const now = Date.now();
+    const rowMap = presenceByLedger.get(ledgerKey);
+    if (!rowMap) return [];
+    const list: ServerPresenceRecord[] = [];
+    for (const rec of rowMap.values()) {
+      const isFreshOnline = rec.online && now - rec.lastSeenAt <= PRESENCE_STALE_MS;
+      if (rec.online && !isFreshOnline) {
+        rec.online = false;
+      }
+      list.push({ ...rec, online: isFreshOnline });
+    }
+    return list.sort((a, b) => a.rowNo - b.rowNo);
+  };
+
+  const broadcastPresenceEvent = (
+    ledgerKey: string,
+    eventName: string,
+    payload: unknown
+  ) => {
+    const clients = presenceSseClients.get(ledgerKey);
+    if (!clients || clients.size === 0) return;
+    const message = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const clientRes of clients) {
+      try {
+        clientRes.write(message);
+      } catch {
+        clients.delete(clientRes);
+      }
+    }
+  };
+
+  loadPersistedPresence();
+
+  app.get('/api/presence', (req: Request, res: Response) => {
+    const ledgerKey = sanitizeLedgerKey(req.query.ledgerKey);
+    const records = getLedgerPresenceList(ledgerKey);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      serverTime: Date.now(),
+      staleMs: PRESENCE_STALE_MS,
+      records,
+    });
+  });
+
+  app.get('/api/presence/stream', (req: Request, res: Response) => {
+    const ledgerKey = sanitizeLedgerKey(req.query.ledgerKey);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
+    }
+
+    let clients = presenceSseClients.get(ledgerKey);
+    if (!clients) {
+      clients = new Set<Response>();
+      presenceSseClients.set(ledgerKey, clients);
+    }
+    clients.add(res);
+
+    const initialRecords = getLedgerPresenceList(ledgerKey);
+    res.write(
+      `event: snapshot\ndata: ${JSON.stringify({
+        serverTime: Date.now(),
+        staleMs: PRESENCE_STALE_MS,
+        records: initialRecords,
+      })}\n\n`
+    );
+
+    const keepaliveTimer = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepaliveTimer);
+        clients?.delete(res);
+      }
+    }, 20000);
+
+    req.on('close', () => {
+      clearInterval(keepaliveTimer);
+      clients?.delete(res);
+      if (clients && clients.size === 0) {
+        presenceSseClients.delete(ledgerKey);
+      }
+    });
+  });
+
+  app.post('/api/presence', (req: Request, res: Response) => {
+    const body = normalizePresenceBody(req);
+    const ledgerKey = sanitizeLedgerKey(body.ledgerKey);
+    const rowNo = Number(body.rowNo);
+    if (!Number.isInteger(rowNo) || rowNo < 1 || rowNo > 300) {
+      res.status(400).json({ error: 'Nomor urut harus antara 1 sampai 300.' });
+      return;
+    }
+
+    const name = sanitizeText(body.name, 80);
+    if (!name) {
+      res.status(400).json({ error: 'Nama wajib diisi.' });
+      return;
+    }
+
+    const deviceId = sanitizeText(body.deviceId, 80) || `dev-${rowNo}`;
+    const now = Date.now();
+    const rawLat = body.lat === null || body.lat === undefined ? null : Number(body.lat);
+    const rawLng = body.lng === null || body.lng === undefined ? null : Number(body.lng);
+    const hasValidCoords =
+      rawLat !== null &&
+      rawLng !== null &&
+      Number.isFinite(rawLat) &&
+      Number.isFinite(rawLng) &&
+      rawLat >= -90 &&
+      rawLat <= 90 &&
+      rawLng >= -180 &&
+      rawLng <= 180;
+
+    let rowMap = presenceByLedger.get(ledgerKey);
+    if (!rowMap) {
+      rowMap = new Map<number, ServerPresenceRecord>();
+      presenceByLedger.set(ledgerKey, rowMap);
+    }
+
+    const prev = rowMap.get(rowNo);
+    const rawAccuracy = Number(body.accuracy);
+    const accuracy =
+      Number.isFinite(rawAccuracy) && rawAccuracy >= 0
+        ? Math.min(100_000, Math.round(rawAccuracy))
+        : hasValidCoords
+        ? null
+        : prev?.accuracy ?? null;
+    const rawSpeed = Number(body.speedKmh);
+    const speedKmh =
+      Number.isFinite(rawSpeed) && rawSpeed >= 0 && rawSpeed <= 400
+        ? Math.round(rawSpeed * 10) / 10
+        : hasValidCoords
+        ? 0
+        : prev?.speedKmh ?? null;
+    const rawHeading = Number(body.headingDeg);
+    const headingDeg =
+      Number.isFinite(rawHeading) && rawHeading >= 0 && rawHeading <= 360
+        ? Math.round(rawHeading)
+        : prev?.headingDeg ?? null;
+
+    const rawGpsStatus = body.gpsStatus;
+    const gpsStatus: ServerPresenceRecord['gpsStatus'] =
+      rawGpsStatus === 'locked' ||
+      rawGpsStatus === 'acquiring' ||
+      rawGpsStatus === 'denied' ||
+      rawGpsStatus === 'unavailable'
+        ? rawGpsStatus
+        : hasValidCoords
+        ? 'locked'
+        : 'acquiring';
+
+    const online = body.online !== false;
+    const resetTrail = body.resetTrail === true;
+    const sameDevice = prev?.deviceId === deviceId;
+
+    let nextTrail: ServerTrailPoint[] = [];
+    let nextDistanceMeters = 0;
+
+    if (!resetTrail) {
+      const clientTrail = Array.isArray(body.trail) ? sanitizeTrailList(body.trail) : null;
+      const rawClientDist = Number(body.distanceMeters);
+      const hasClientDist =
+        Number.isFinite(rawClientDist) && rawClientDist >= 0 && rawClientDist <= 5_000_000;
+
+      if (clientTrail && clientTrail.length > 0) {
+        nextTrail = clientTrail;
+        nextDistanceMeters = hasClientDist
+          ? Math.round(rawClientDist * 10) / 10
+          : sameDevice && prev
+          ? prev.distanceMeters
+          : 0;
+      } else if (sameDevice && prev) {
+        nextTrail = [...prev.trail];
+        nextDistanceMeters = prev.distanceMeters;
+        if (hasValidCoords) {
+          const cleanLat = Number(rawLat.toFixed(7));
+          const cleanLng = Number(rawLng.toFixed(7));
+          const lastPt = nextTrail[nextTrail.length - 1];
+          if (!lastPt) {
+            nextTrail.push({ lat: cleanLat, lng: cleanLng, t: now });
+          } else {
+            const stepDist = serverHaversineMeters(
+              lastPt.lat,
+              lastPt.lng,
+              cleanLat,
+              cleanLng
+            );
+            if (stepDist >= 4 && stepDist <= 2000 && (accuracy === null || accuracy <= 65)) {
+              nextTrail.push({ lat: cleanLat, lng: cleanLng, t: now });
+              if (nextTrail.length > 600) {
+                nextTrail = nextTrail.slice(-600);
+              }
+              nextDistanceMeters = Math.round((nextDistanceMeters + stepDist) * 10) / 10;
+            }
+          }
+        }
+        if (hasClientDist && rawClientDist > nextDistanceMeters) {
+          nextDistanceMeters = Math.round(rawClientDist * 10) / 10;
+        }
+      } else if (hasValidCoords) {
+        nextTrail = [{ lat: Number(rawLat.toFixed(7)), lng: Number(rawLng.toFixed(7)), t: now }];
+        nextDistanceMeters = hasClientDist ? Math.round(rawClientDist * 10) / 10 : 0;
+      }
+    }
+
+    const nextRecord: ServerPresenceRecord = {
+      rowNo,
+      name,
+      deviceId,
+      online,
+      lat: hasValidCoords ? Number(rawLat.toFixed(7)) : prev?.lat ?? null,
+      lng: hasValidCoords ? Number(rawLng.toFixed(7)) : prev?.lng ?? null,
+      accuracy,
+      speedKmh,
+      headingDeg,
+      gpsStatus,
+      distanceMeters: nextDistanceMeters,
+      trail: nextTrail,
+      updatedAt: hasValidCoords ? now : prev?.updatedAt ?? now,
+      lastSeenAt: now,
+    };
+
+    rowMap.set(rowNo, nextRecord);
+    schedulePersistPresence();
+    broadcastPresenceEvent(ledgerKey, 'upsert', nextRecord);
+
+    res.json({ ok: true, record: nextRecord, serverTime: now });
+  });
+
+  app.post('/api/presence/offline', (req: Request, res: Response) => {
+    const body = normalizePresenceBody(req);
+    const ledgerKey = sanitizeLedgerKey(body.ledgerKey);
+    const rowNo = Number(body.rowNo);
+    if (!Number.isInteger(rowNo) || rowNo < 1 || rowNo > 300) {
+      res.status(400).json({ error: 'Nomor urut tidak valid.' });
+      return;
+    }
+
+    const deviceId = sanitizeText(body.deviceId, 80);
+    const rowMap = presenceByLedger.get(ledgerKey);
+    const existing = rowMap?.get(rowNo);
+    if (existing) {
+      if (!deviceId || existing.deviceId === deviceId) {
+        const updated: ServerPresenceRecord = {
+          ...existing,
+          online: false,
+          lastSeenAt: Date.now(),
+        };
+        rowMap?.set(rowNo, updated);
+        schedulePersistPresence();
+        broadcastPresenceEvent(ledgerKey, 'upsert', updated);
+      }
+    }
+    res.json({ ok: true });
+  });
 
   app.post('/api/scan-stmjic', async (req: Request, res: Response) => {
     try {

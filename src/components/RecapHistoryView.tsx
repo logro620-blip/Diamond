@@ -390,7 +390,9 @@ export const RecapHistoryView: React.FC<RecapHistoryViewProps> = ({
         if (
           !parsed ||
           !Array.isArray(parsed.sheets) ||
-          !Array.isArray(parsed.itemConfigs)
+          parsed.sheets.length === 0 ||
+          !Array.isArray(parsed.itemConfigs) ||
+          parsed.itemConfigs.length === 0
         ) {
           throw new Error('Format file cadangan tidak valid.');
         }
@@ -405,6 +407,15 @@ export const RecapHistoryView: React.FC<RecapHistoryViewProps> = ({
           message: 'Gagal membaca file JSON. Pastikan file berasal dari ekspor Buku Harian.',
         });
       }
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    };
+    reader.onerror = () => {
+      setImportFeedback({
+        type: 'error',
+        message: 'File cadangan tidak dapat dibaca.',
+      });
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }

@@ -47,7 +47,7 @@ export const CodeSettingsView: React.FC<CodeSettingsViewProps> = ({
           Pengaturan Kode & Harga Satuan
         </h2>
         <p className="text-sm text-slate-500 mt-0.5">
-          Sesuaikan arti dan harga satuan untuk kolom S, T, M, J, I, C. Perubahan harga langsung memperbarui kalkulasi di lembar aktif.
+          Sesuaikan arti dan harga satuan untuk kolom S, T, M, J, I, C, SDK. Perubahan harga langsung memperbarui kalkulasi di lembar aktif.
         </p>
       </div>
 
@@ -83,7 +83,9 @@ export const CodeSettingsView: React.FC<CodeSettingsViewProps> = ({
                     <input
                       type="text"
                       inputMode="numeric"
-                      value={cfg.price > 0 ? formatRupiah(cfg.price) : '0'}
+                      value={cfg.price > 0 ? formatRupiah(cfg.price) : ''}
+                      placeholder="0"
+                      onFocus={(e) => e.target.select()}
                       onChange={(e) => {
                         const { value } = formatNominalInput(e.target.value);
                         onUpdateConfig(cfg.id, { price: value });

@@ -68,3 +68,36 @@ export interface LedgerState {
 
 export type ActiveTab = 'ledger' | 'cashbook' | 'payment' | 'members' | 'codes' | 'recap';
 export type RowFilter = 'all' | 'active' | 'paid' | 'unpaid';
+
+export type GpsLocationStatus = 'locked' | 'acquiring' | 'denied' | 'unavailable';
+
+export interface ConfirmedUserIdentity {
+  rowNo: number;
+  name: string;
+  deviceId: string;
+  confirmedAt: string;
+}
+
+export interface GpsTrailPoint {
+  lat: number;
+  lng: number;
+  t: number;
+}
+
+export interface GpsPresenceRecord {
+  rowNo: number;
+  name: string;
+  deviceId: string;
+  online: boolean;
+  lat: number | null;
+  lng: number | null;
+  accuracy: number | null;
+  speedKmh: number | null;
+  headingDeg: number | null;
+  gpsStatus: GpsLocationStatus;
+  distanceMeters: number;
+  trail: GpsTrailPoint[];
+  updatedAt: number;
+  lastSeenAt: number;
+}
+

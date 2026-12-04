@@ -1,12 +1,21 @@
 import React, { useState } from 'react';
 import { Minus, Plus, Search } from 'lucide-react';
-import { ItemCodeConfig, LedgerSheet, MemberProfile } from '../types/ledger';
+import {
+  GpsPresenceRecord,
+  ItemCodeConfig,
+  LedgerSheet,
+  MemberProfile,
+} from '../types/ledger';
 import { calculateRowRemaining, calculateRowTotal, formatRupiah } from '../data/initialData';
+import { isPresenceOnline } from '../hooks/useGpsPresence';
 
 interface MembersViewProps {
   members: MemberProfile[];
   activeSheet: LedgerSheet;
   itemConfigs: ItemCodeConfig[];
+  presenceByRow?: Record<number, GpsPresenceRecord>;
+  nowMs?: number;
+  onSelectRowGps?: (rowNo: number) => void;
   onUpdateMember: (rowNo: number, updates: Partial<MemberProfile>) => void;
   onAddMemberRow: (afterRowNo?: number) => void;
   onRemoveMemberRow: (rowNo: number) => void;
@@ -18,6 +27,9 @@ export const MembersView: React.FC<MembersViewProps> = ({
   members,
   activeSheet,
   itemConfigs,
+  presenceByRow,
+  nowMs,
+  onSelectRowGps,
   onUpdateMember,
   onAddMemberRow,
   onRemoveMemberRow,
@@ -184,7 +196,21 @@ export const MembersView: React.FC<MembersViewProps> = ({
                             <Minus className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        <span>#{member.rowNo}</span>
+                        <button
+                          type="button"
+                          onClick={() => onSelectRowGps?.(member.rowNo)}
+                          title={`Klik untuk lihat GPS #${member.rowNo}`}
+                          className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded hover:bg-blue-50 transition-colors cursor-pointer"
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              isPresenceOnline(presenceByRow?.[member.rowNo], nowMs ?? Date.now())
+                                ? 'bg-emerald-500'
+                                : 'bg-red-500'
+                            }`}
+                          />
+                          <span>#{member.rowNo}</span>
+                        </button>
                       </div>
                     </td>
                     <td className="p-1 border-r border-slate-200">

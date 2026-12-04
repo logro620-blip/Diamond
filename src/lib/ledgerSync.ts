@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -20,8 +21,18 @@ import {
   MemberProfile,
   QrisConfig,
 } from '../types/ledger';
-import { DEFAULT_ES_CREAM_STOCK, DEFAULT_QRIS_CONFIG } from '../data/initialData';
-import { db, handleFirestoreError, LEDGER_DOC_ID, OperationType } from './firebase';
+import {
+  DEFAULT_ES_CREAM_STOCK,
+  DEFAULT_ITEM_CONFIGS,
+  DEFAULT_QRIS_CONFIG,
+} from '../data/initialData';
+import {
+  db,
+  handleFirestoreError,
+  isOfflineFirestoreError,
+  LEDGER_DOC_ID,
+  OperationType,
+} from './firebase';
 
 export type LedgerRole = 'admin' | 'viewer';
 
@@ -83,7 +94,8 @@ export function sanitizeMonthKey(raw: string): string {
 }
 
 export function sanitizeItemConfigs(configs: ItemCodeConfig[]): ItemCodeConfig[] {
-  return configs.slice(0, 30).map((c, idx) => ({
+  const source = configs.length > 0 ? configs : DEFAULT_ITEM_CONFIGS;
+  return source.slice(0, 30).map((c, idx) => ({
     id: sanitizeId(c.id, `code-${idx + 1}`),
     code: String(c.code || `K${idx + 1}`).trim().slice(0, 12) || `K${idx + 1}`,
     label: String(c.label || c.code || '').trim().slice(0, 40),
@@ -335,6 +347,9 @@ export function subscribeLedgerConfig(
         return;
       }
       if (!snap.exists()) {
+        if (snap.metadata.fromCache) {
+          return;
+        }
         onData(null);
         return;
       }
@@ -410,20 +425,21 @@ export async function fetchSheetOnce(
 ): Promise<(LedgerSheet & { rev: number }) | null> {
   const safeId = sanitizeId(sheetId, '');
   if (!safeId) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
   const path = `ledgers/${LEDGER_DOC_ID}/sheets/${safeId}`;
   try {
     const snap = await getDoc(doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', safeId));
     if (!snap.exists()) return null;
     return normalizeRemoteSheet(snap.data() as Record<string, unknown>, snap.id);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    handleFirestoreError(error, OperationType.GET, path, { suppressOfflineConsole: true });
   }
 }
 
 export async function fetchLedgerConfigOnce(): Promise<RemoteLedgerConfig | null> {
   const path = `ledgers/${LEDGER_DOC_ID}`;
   try {
-    const snap = await getDoc(doc(db, 'ledgers', LEDGER_DOC_ID));
+    const snap = await getDocFromServer(doc(db, 'ledgers', LEDGER_DOC_ID));
     if (!snap.exists()) return null;
     const raw = snap.data() as Record<string, unknown>;
     const rawIndex = Array.isArray(raw.sheetIndex) ? raw.sheetIndex : [];
@@ -450,7 +466,7 @@ export async function fetchLedgerConfigOnce(): Promise<RemoteLedgerConfig | null
         .filter((e) => e.id.length > 0),
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    handleFirestoreError(error, OperationType.GET, path, { suppressOfflineConsole: true });
   }
 }
 
@@ -465,13 +481,19 @@ export async function migrateLedgerToCloud(
     id: sanitizeId(s.id, `sheet-${Date.now()}`),
   }));
 
-  if (!existingRemote) {
+  // Double-check against server before creating ledgers/main so an existing doc is never overwritten
+  let resolvedRemote = existingRemote;
+  if (!resolvedRemote) {
+    resolvedRemote = await fetchLedgerConfigOnce();
+  }
+
+  if (!resolvedRemote) {
     const batch = writeBatch(db);
     const ledgerRef = doc(db, 'ledgers', LEDGER_DOC_ID);
     const sheetIndex: SheetIndexEntry[] = cleanSheets.map((s) => ({
       id: s.id,
       date: sanitizeDateStr(s.date),
-      pageNumber: Math.max(1, Math.round(Number(s.pageNumber) || 1)),
+      pageNumber: Math.max(1, Math.min(100000, Math.round(Number(s.pageNumber) || 1))),
       rev: 1,
     }));
     const activeId = sanitizeId(
@@ -524,21 +546,34 @@ export async function migrateLedgerToCloud(
     return { uploadedSheets: cleanSheets.length, mergedConfig: true };
   }
 
-  // Remote exists: upload only local sheets whose IDs do not exist remotely yet
-  const remoteIds = new Set(existingRemote.sheetIndex.map((e) => e.id));
+  // Remote exists: upload only local sheets whose IDs do not exist in sheetIndex yet
+  const remoteIds = new Set(resolvedRemote.sheetIndex.map((e) => e.id));
   const missingLocalSheets = cleanSheets.filter((s) => !remoteIds.has(s.id));
 
   if (missingLocalSheets.length === 0) {
     return { uploadedSheets: 0, mergedConfig: false };
   }
 
+  const chunk = missingLocalSheets.slice(0, 400);
+  const existingChecks = await Promise.all(
+    chunk.map(async (s) => {
+      const ref = doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', s.id);
+      try {
+        const snap = await getDocFromServer(ref);
+        return { sheet: s, exists: snap.exists(), rev: Number(snap.data()?.rev) || 0 };
+      } catch {
+        return { sheet: s, exists: false, rev: 0 };
+      }
+    })
+  );
+
   const nextIndex: SheetIndexEntry[] = [
-    ...existingRemote.sheetIndex,
-    ...missingLocalSheets.map((s) => ({
+    ...resolvedRemote.sheetIndex,
+    ...existingChecks.map(({ sheet: s, exists, rev }) => ({
       id: s.id,
       date: sanitizeDateStr(s.date),
-      pageNumber: Math.max(1, Math.round(Number(s.pageNumber) || 1)),
-      rev: 1,
+      pageNumber: Math.max(1, Math.min(100000, Math.round(Number(s.pageNumber) || 1))),
+      rev: exists ? Math.max(1, rev + 1) : 1,
     })),
   ].slice(0, 1500);
 
@@ -549,16 +584,21 @@ export async function migrateLedgerToCloud(
     updatedBy: uid,
   });
 
-  for (const s of missingLocalSheets.slice(0, 400)) {
-    batch.set(
-      doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', s.id),
-      sanitizeSheetPayload(s, uid, 1, true)
-    );
+  for (const { sheet: s, exists, rev } of existingChecks) {
+    const ref = doc(db, 'ledgers', LEDGER_DOC_ID, 'sheets', s.id);
+    if (exists) {
+      const payload = sanitizeSheetPayload(s, uid, Math.max(1, rev + 1), false);
+      delete payload.id;
+      delete payload.ledgerId;
+      batch.update(ref, payload);
+    } else {
+      batch.set(ref, sanitizeSheetPayload(s, uid, 1, true));
+    }
   }
 
   try {
     await batch.commit();
-    return { uploadedSheets: missingLocalSheets.length, mergedConfig: false };
+    return { uploadedSheets: chunk.length, mergedConfig: false };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, ledgerPath);
   }
@@ -626,9 +666,9 @@ export async function saveSheetToCloud(
 
   let existingSnap;
   try {
-    existingSnap = await getDoc(sheetRef);
+    existingSnap = await getDocFromServer(sheetRef);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, sheetPath);
+    handleFirestoreError(error, OperationType.GET, sheetPath, { suppressOfflineConsole: true });
   }
 
   const isNew = !existingSnap.exists();
@@ -752,7 +792,7 @@ export async function upsertLedgerAccess(
   const ref = doc(db, 'ledgerAccess', safeTarget);
 
   try {
-    const existingSnap = await getDoc(ref);
+    const existingSnap = await getDocFromServer(ref);
     const payload: Record<string, unknown> = {
       role: params.role,
       active: Boolean(params.active),
@@ -810,7 +850,7 @@ export function subscribeCashbook(
     },
     (error) => {
       try {
-        handleFirestoreError(error, OperationType.GET, path);
+        handleFirestoreError(error, OperationType.GET, path, { suppressOfflineConsole: true });
       } catch (structuredErr) {
         onError(structuredErr instanceof Error ? structuredErr : new Error(String(structuredErr)));
       }
@@ -819,16 +859,23 @@ export function subscribeCashbook(
 }
 
 export async function fetchCashbookOnce(
-  monthKey: string
+  monthKey: string,
+  options?: { ignoreOffline?: boolean }
 ): Promise<CashbookMonth | null> {
   const safeMonth = sanitizeMonthKey(monthKey);
+  if (options?.ignoreOffline && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
   const path = `ledgers/${LEDGER_DOC_ID}/cashbooks/${safeMonth}`;
   try {
     const snap = await getDoc(doc(db, 'ledgers', LEDGER_DOC_ID, 'cashbooks', safeMonth));
     if (!snap.exists()) return null;
     return normalizeRemoteCashbook(snap.data() as Record<string, unknown>, snap.id);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    if (options?.ignoreOffline && isOfflineFirestoreError(error)) {
+      return null;
+    }
+    handleFirestoreError(error, OperationType.GET, path, { suppressOfflineConsole: true });
   }
 }
 
@@ -840,7 +887,7 @@ export async function saveCashbookToCloud(
   const path = `ledgers/${LEDGER_DOC_ID}/cashbooks/${safeMonth}`;
   const ref = doc(db, 'ledgers', LEDGER_DOC_ID, 'cashbooks', safeMonth);
   try {
-    const existingSnap = await getDoc(ref);
+    const existingSnap = await getDocFromServer(ref);
     if (existingSnap.exists()) {
       const payload = sanitizeCashbookPayload({ ...cashbook, monthKey: safeMonth }, uid, false);
       delete payload.id;

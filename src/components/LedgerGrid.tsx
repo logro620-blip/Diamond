@@ -1,6 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Check } from 'lucide-react';
-import { ItemCodeConfig, LedgerRow, MemberProfile } from '../types/ledger';
+import {
+  GpsPresenceRecord,
+  ItemCodeConfig,
+  LedgerRow,
+  MemberProfile,
+} from '../types/ledger';
+import { isPresenceOnline } from '../hooks/useGpsPresence';
 import {
   calculateRowAdditions,
   calculateRowRemaining,
@@ -30,6 +36,10 @@ interface LedgerGridProps {
   esCreamStock: number;
   totalEsCreamOut: number;
   isAdmin: boolean;
+  presenceByRow?: Record<number, GpsPresenceRecord>;
+  myRowNo?: number | null;
+  nowMs?: number;
+  onSelectRowGps?: (rowNo: number) => void;
   onUpdateEsCreamStock: (stock: number) => void;
   onUpdateRow: (rowNo: number, updater: (prev: LedgerRow) => LedgerRow) => void;
 }
@@ -219,6 +229,10 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
   esCreamStock,
   totalEsCreamOut,
   isAdmin,
+  presenceByRow,
+  myRowNo,
+  nowMs,
+  onSelectRowGps,
   onUpdateEsCreamStock,
   onUpdateRow,
 }) => {
@@ -274,7 +288,8 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
             <tr className="bg-blue-50/70 border-b border-blue-200/80 text-xs font-medium text-blue-900">
               <th
                 rowSpan={2}
-                className="py-1.5 px-1 w-11 min-w-[44px] max-w-[48px] text-center font-bold border-r border-slate-200 sticky left-0 top-0 bg-blue-50/90 z-30 align-middle"
+                title="Klik nomor urut untuk melihat posisi GPS"
+                className="py-1.5 px-1 w-14 min-w-[52px] max-w-[60px] text-center font-bold border-r border-slate-200 sticky left-0 top-0 bg-blue-50/90 z-30 align-middle"
               >
                 No.
               </th>
@@ -359,6 +374,11 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                   (row.belanja ?? '').trim().length > 0 ||
                   row.catatan.trim().length > 0;
 
+                const presence = presenceByRow?.[row.rowNo];
+                const isOnline = isPresenceOnline(presence, nowMs ?? Date.now());
+                const isSelf = myRowNo === row.rowNo;
+                const displayName = member?.name?.trim() || presence?.name?.trim() || '';
+
                 return (
                   <tr
                     key={row.rowNo}
@@ -366,21 +386,47 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
                       isPaidFull ? 'bg-blue-50/25' : ''
                     }`}
                   >
-                    {/* Row number + optional member name */}
+                    {/* Row number + online/offline dot + click to view GPS */}
                     <td
-                      className="py-0.5 px-1 w-11 min-w-[44px] max-w-[48px] border-r border-slate-200 sticky left-0 z-10 bg-white group-hover:bg-slate-50 transition-colors text-center"
-                      title={member?.name ? `${row.rowNo} · ${member.name}` : undefined}
+                      className={`py-0.5 px-1 w-14 min-w-[52px] max-w-[60px] border-r border-slate-200 sticky left-0 z-10 transition-colors text-center ${
+                        isSelf
+                          ? 'bg-blue-50/95 group-hover:bg-blue-100/80'
+                          : 'bg-white group-hover:bg-slate-50'
+                      }`}
                     >
-                      <div className="flex flex-col items-center justify-center leading-none min-w-0">
-                        <span className="font-mono text-sm font-bold text-slate-900 tabular-nums shrink-0">
-                          {row.rowNo}
-                        </span>
-                        {member?.name ? (
-                          <span className="text-[9px] text-slate-500 truncate max-w-[40px]">
-                            {member.name}
+                      <button
+                        type="button"
+                        onClick={() => onSelectRowGps?.(row.rowNo)}
+                        aria-label={`No. ${row.rowNo}${displayName ? ` ${displayName}` : ''} — Status ${
+                          isOnline ? 'Online' : 'Offline'
+                        } — Klik untuk buka lokasi GPS`}
+                        title={`No. ${row.rowNo}${displayName ? ` · ${displayName}` : ''} (${
+                          isOnline ? 'Online' : 'Offline'
+                        }) — Klik untuk buka lokasi GPS`}
+                        className="w-full py-0.5 px-0.5 rounded-md hover:bg-blue-100/70 active:scale-95 transition-all flex flex-col items-center justify-center leading-none min-w-0 cursor-pointer"
+                      >
+                        <div className="inline-flex items-center justify-center gap-1">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              isOnline
+                                ? 'bg-emerald-500 ring-2 ring-emerald-200/80'
+                                : 'bg-red-500'
+                            }`}
+                          />
+                          <span
+                            className={`font-mono text-sm font-bold tabular-nums shrink-0 ${
+                              isSelf ? 'text-blue-800' : 'text-slate-900'
+                            }`}
+                          >
+                            {row.rowNo}
+                          </span>
+                        </div>
+                        {displayName ? (
+                          <span className="text-[9px] text-slate-500 truncate max-w-[46px] mt-0.5">
+                            {displayName}
                           </span>
                         ) : null}
-                      </div>
+                      </button>
                     </td>
 
                     {/* S, T, M, J, I, C quantity columns */}
@@ -603,7 +649,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
 
           <tfoot>
             <tr className="bg-slate-50 border-t-2 border-slate-200 font-mono text-[13px] font-semibold text-slate-900 tabular-nums text-center">
-              <td className="py-2.5 px-1 w-11 min-w-[44px] max-w-[48px] border-r border-slate-200 font-sans text-[11px] text-slate-600 text-center sticky left-0 bg-slate-50">
+              <td className="py-2.5 px-1 w-14 min-w-[52px] max-w-[60px] border-r border-slate-200 font-sans text-[11px] text-slate-600 text-center sticky left-0 bg-slate-50">
                 Total
               </td>
               {itemConfigs.map((cfg) => (
@@ -664,7 +710,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
               <tr className="bg-red-50/60 border-t border-slate-200 font-mono text-[13px] font-semibold text-slate-900 tabular-nums text-center">
               <td
                 title="Sisa Es Cream"
-                className="py-1.5 px-0.5 w-11 min-w-[44px] max-w-[48px] border-r border-slate-200 font-sans text-[9px] leading-tight font-semibold text-red-800 text-center sticky left-0 bg-red-50/90"
+                className="py-1.5 px-0.5 w-14 min-w-[52px] max-w-[60px] border-r border-slate-200 font-sans text-[9px] leading-tight font-semibold text-red-800 text-center sticky left-0 bg-red-50/90"
               >
                 Sisa
                 <br />
@@ -752,7 +798,7 @@ export const LedgerGrid: React.FC<LedgerGridProps> = ({
               <tr className="bg-blue-50/50 border-t border-slate-200 font-mono text-[13px] font-semibold text-blue-900 tabular-nums text-center">
                 <td
                   title="Data bulanan otomatis reset ke 0 setiap tanggal 1"
-                  className="py-2.5 px-0.5 w-11 min-w-[44px] max-w-[48px] border-r border-slate-200 font-sans text-[10px] font-semibold text-blue-800 text-center sticky left-0 bg-blue-50/80"
+                  className="py-2.5 px-0.5 w-14 min-w-[52px] max-w-[60px] border-r border-slate-200 font-sans text-[10px] font-semibold text-blue-800 text-center sticky left-0 bg-blue-50/80"
                 >
                   Bulanan
                 </td>

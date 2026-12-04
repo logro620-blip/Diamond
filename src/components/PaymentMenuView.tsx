@@ -206,6 +206,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
       img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   // Deterministic preview matrix for placeholder QR when no image uploaded
@@ -327,7 +328,7 @@ export const PaymentMenuView: React.FC<PaymentMenuViewProps> = ({
               </label>
               <select
                 id="pay-row-select"
-                value={selectedRowNo}
+                value={selectedRow?.rowNo ?? selectedRowNo}
                 onChange={(e) => handleSelectRow(Number(e.target.value))}
                 className="w-full px-3 py-2 text-sm text-center bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 font-mono"
               >
